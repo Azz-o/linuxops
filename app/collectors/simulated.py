@@ -12,12 +12,24 @@ from app.collectors.models import (
     LogQuery,
     ProcessInfo,
     ResourceSnapshot,
+    ServiceAction,
+    ServiceActionResult,
     ServiceUnit,
     SystemInventory,
+    canonical_service_unit,
     normalize_unit_base,
 )
 
 SimulationScenario = Literal["healthy", "degraded"]
+
+SIMULATED_UNIT_NAMES: frozenset[str] = frozenset(
+    {
+        "ssh.service",
+        "cron.service",
+        "systemd-journald.service",
+        "netwatch.service",
+    }
+)
 
 
 class SimulatedCollector:
@@ -27,9 +39,12 @@ class SimulatedCollector:
         self,
         scenario: SimulationScenario = "healthy",
         now_fn: Callable[[], datetime] | None = None,
+        fail_actions: bool = False,
     ) -> None:
         self.scenario = scenario
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
+        self._fail_actions = fail_actions
+        self._recovered_units: set[str] = set()
 
     def get_inventory(self) -> SystemInventory:
         now = self._now_fn()
@@ -152,7 +167,7 @@ class SimulatedCollector:
         state: ServiceFilter = "all",
     ) -> list[ServiceUnit]:
         now = self._now_fn()
-        degraded = self.scenario == "degraded"
+        cron_failed = self.scenario == "degraded" and "cron.service" not in self._recovered_units
         watched_bases = {normalize_unit_base(name) for name in watched_services}
 
         raw_units = [
@@ -169,12 +184,12 @@ class SimulatedCollector:
             ServiceUnit(
                 name="cron.service",
                 load_state="loaded",
-                active_state="failed" if degraded else "active",
-                sub_state="failed" if degraded else "running",
+                active_state="failed" if cron_failed else "active",
+                sub_state="failed" if cron_failed else "running",
                 enabled_state="enabled",
                 description="Regular background program processing daemon",
-                memory_bytes=None if degraded else 4 * 1024**2,
-                active_since=None if degraded else now - timedelta(days=5),
+                memory_bytes=None if cron_failed else 4 * 1024**2,
+                active_since=None if cron_failed else now - timedelta(days=5),
             ),
             ServiceUnit(
                 name="systemd-journald.service",
@@ -273,4 +288,41 @@ class SimulatedCollector:
             filtered.append(entry)
 
         return filtered[: query.limit]
+
+    def execute_service_action(
+        self,
+        unit: str,
+        action: ServiceAction,
+    ) -> ServiceActionResult:
+        now = self._now_fn()
+        canonical = canonical_service_unit(unit)
+
+        if self._fail_actions:
+            return ServiceActionResult(
+                unit=canonical,
+                action=action,
+                success=False,
+                detail=f"Simulated systemctl failure for {action} {canonical}",
+                executed_at=now,
+            )
+
+        if canonical not in SIMULATED_UNIT_NAMES:
+            return ServiceActionResult(
+                unit=canonical,
+                action=action,
+                success=False,
+                detail=f"Unit {canonical} not found.",
+                executed_at=now,
+            )
+
+        if action == "restart":
+            self._recovered_units.add(canonical)
+
+        return ServiceActionResult(
+            unit=canonical,
+            action=action,
+            success=True,
+            detail=f"Simulated {action} completed for {canonical}.",
+            executed_at=now,
+        )
 

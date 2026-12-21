@@ -3,8 +3,12 @@ const state = {
   historyWindow: "1h",
   serviceFilter: "all",
   alertFilter: "all",
+  auditFilter: "",
   lockedByEnv: {},
   rules: [],
+  controlEnabled: false,
+  controlAllowlist: new Set(),
+  apiToken: "",
   timerId: null,
 };
 
@@ -48,6 +52,14 @@ function showBanner(message, type = "ok") {
 
 function hideBanner() {
   document.getElementById("banner").classList.add("hidden");
+}
+
+function syncTokenInputs(value) {
+  state.apiToken = value;
+  const svcInput = document.getElementById("api-token-input");
+  const whInput = document.getElementById("webhook-token-input");
+  if (svcInput && svcInput.value !== value) svcInput.value = value;
+  if (whInput && whInput.value !== value) whInput.value = value;
 }
 
 async function apiFetch(url, options = {}) {
@@ -126,11 +138,13 @@ async function loadOverview() {
   document.getElementById("mode-pill").textContent = `MODE: ${health.collector_mode.toUpperCase()}`;
   document.getElementById("scheduler-pill").textContent = `POLLS: ${health.scheduler.poll_count}`;
 
-  if (health.scheduler.last_error) {
-    showBanner(`Scheduler error: ${health.scheduler.last_error}`, "error");
-  } else {
-    hideBanner();
+  const warnings = [];
+  if (health.scheduler.last_error) warnings.push(`Scheduler: ${health.scheduler.last_error}`);
+  if (health.scheduler.last_webhook_error) {
+    warnings.push(`Webhook: ${health.scheduler.last_webhook_error}`);
   }
+  if (warnings.length > 0) showBanner(warnings.join(" | "), "error");
+  else hideBanner();
 
   document.getElementById("kpi-cpu").textContent = `${snap.cpu_percent.toFixed(1)}%`;
   document.getElementById("kpi-load").textContent =
@@ -181,7 +195,21 @@ async function loadOverview() {
 }
 
 async function loadServices() {
-  const data = await apiFetch(`/api/v1/services?state=${encodeURIComponent(state.serviceFilter)}`);
+  const [data, cfg] = await Promise.all([
+    apiFetch(`/api/v1/services?state=${encodeURIComponent(state.serviceFilter)}`),
+    apiFetch("/api/v1/settings"),
+  ]);
+
+  state.controlEnabled = Boolean(cfg.control_enabled);
+  state.controlAllowlist = new Set(cfg.control_allowlist || []);
+
+  const tokenBar = document.getElementById("control-token-bar");
+  tokenBar.classList.toggle("hidden", !state.controlEnabled);
+  if (state.controlEnabled) {
+    document.getElementById("allowlist-hint").textContent =
+      `Allowlisted: ${cfg.control_allowlist.join(", ")}`;
+  }
+
   const s = data.summary;
   document.getElementById("services-summary").textContent =
     `Total: ${s.total} · Active: ${s.active} · Failed: ${s.failed} · Watched: ${s.watched} (${s.watched_failed} failed)`;
@@ -195,6 +223,13 @@ async function loadServices() {
             : u.active_state === "active"
             ? "tag-ok"
             : "tag-warn";
+        const canControl = state.controlEnabled && state.controlAllowlist.has(u.name);
+        const actionsCell = canControl
+          ? `<div class="action-group">
+               <button class="btn btn-sm btn-danger svc-action" data-unit="${esc(u.name)}" data-action="restart" type="button">Restart</button>
+               <button class="btn btn-sm svc-action" data-unit="${esc(u.name)}" data-action="reload" type="button">Reload</button>
+             </div>`
+          : `<span class="muted">Read-only</span>`;
         return `
         <tr>
           <td><strong>${esc(u.name)}</strong></td>
@@ -203,9 +238,33 @@ async function loadServices() {
           <td>${esc(u.enabled_state)}</td>
           <td>${u.watched ? '<span class="tag tag-info">watched</span>' : ""}</td>
           <td>${esc(u.description)}</td>
+          <td>${actionsCell}</td>
         </tr>`;
       })
-      .join("") || `<tr><td colspan="6" class="muted">No services match this filter.</td></tr>`;
+      .join("") || `<tr><td colspan="7" class="muted">No services match this filter.</td></tr>`;
+}
+
+async function runServiceAction(unit, action) {
+  if (!state.apiToken) {
+    showBanner("Enter LINUXOPS_API_TOKEN before executing service actions.", "error");
+    return;
+  }
+  if (!window.confirm(`Execute "${action}" on ${unit}?`)) {
+    return;
+  }
+  try {
+    const res = await apiFetch(
+      `/api/v1/services/${encodeURIComponent(unit)}/${encodeURIComponent(action)}`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${state.apiToken}` },
+      }
+    );
+    showBanner(`${res.action} ${res.unit}: ${res.detail}`, "ok");
+    await loadServices();
+  } catch (err) {
+    showBanner(err.message, "error");
+  }
 }
 
 async function loadLogs() {
@@ -265,10 +324,49 @@ async function loadAlerts() {
       .join("") || `<tr><td colspan="8" class="muted">No alerts recorded.</td></tr>`;
 }
 
+async function loadAudit() {
+  const qs = state.auditFilter ? `?outcome=${encodeURIComponent(state.auditFilter)}` : "";
+  const data = await apiFetch(`/api/v1/audit${qs}`);
+
+  document.getElementById("audit-body").innerHTML =
+    data.events
+      .map((ev) => {
+        const cls =
+          ev.outcome === "success"
+            ? "tag-ok"
+            : ev.outcome === "denied"
+            ? "tag-warn"
+            : "tag-crit";
+        return `
+        <tr>
+          <td>${esc(ev.recorded_at.slice(0, 19).replace("T", " "))}</td>
+          <td><span class="tag ${cls}">${esc(ev.outcome)}</span></td>
+          <td>${esc(ev.source)}</td>
+          <td>${esc(ev.client_ip)}</td>
+          <td>${esc(ev.action)}</td>
+          <td><strong>${esc(ev.unit)}</strong></td>
+          <td>${esc(ev.detail)}</td>
+        </tr>`;
+      })
+      .join("") || `<tr><td colspan="7" class="muted">No audit events recorded.</td></tr>`;
+}
+
 async function loadSettings() {
   const data = await apiFetch("/api/v1/settings");
   state.lockedByEnv = data.locked_by_env || {};
   state.rules = data.alert_rules || [];
+  state.controlEnabled = Boolean(data.control_enabled);
+  state.controlAllowlist = new Set(data.control_allowlist || []);
+
+  document.getElementById("meta-control").textContent = data.control_enabled
+    ? "Enabled (Token + Allowlist)"
+    : "Disabled (Read-Only)";
+  document.getElementById("meta-allowlist").textContent =
+    data.control_allowlist.length > 0 ? data.control_allowlist.join(", ") : "None";
+  document.getElementById("meta-webhook").textContent = data.webhook_configured
+    ? `Configured (${data.webhook_format})`
+    : "Not Configured";
+  document.getElementById("test-webhook-btn").disabled = !data.webhook_configured;
 
   const bindField = (inputId, lockId, fieldName, value) => {
     const input = document.getElementById(inputId);
@@ -304,6 +402,7 @@ async function refreshActiveTab() {
     else if (state.activeTab === "services") await loadServices();
     else if (state.activeTab === "logs") await loadLogs();
     else if (state.activeTab === "alerts") await loadAlerts();
+    else if (state.activeTab === "audit") await loadAudit();
     else if (state.activeTab === "settings") await loadSettings();
   } catch (err) {
     showBanner(err.message, "error");
@@ -320,6 +419,35 @@ function setupEvents() {
       document.getElementById(`tab-${state.activeTab}`).classList.add("active");
       refreshActiveTab();
     });
+  });
+
+  document.getElementById("api-token-input").addEventListener("input", (e) => {
+    syncTokenInputs(e.target.value.trim());
+  });
+  document.getElementById("webhook-token-input").addEventListener("input", (e) => {
+    syncTokenInputs(e.target.value.trim());
+  });
+
+  document.getElementById("services-body").addEventListener("click", (e) => {
+    const btn = e.target.closest(".svc-action");
+    if (!btn) return;
+    runServiceAction(btn.dataset.unit, btn.dataset.action);
+  });
+
+  document.getElementById("test-webhook-btn").addEventListener("click", async () => {
+    if (!state.apiToken) {
+      showBanner("Enter LINUXOPS_API_TOKEN to send a test webhook.", "error");
+      return;
+    }
+    try {
+      const res = await apiFetch("/api/v1/webhooks/test", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${state.apiToken}` },
+      });
+      showBanner(`Test webhook: ${res.detail}`, "ok");
+    } catch (err) {
+      showBanner(err.message, "error");
+    }
   });
 
   document.getElementById("window-selector").addEventListener("click", (e) => {
@@ -344,6 +472,14 @@ function setupEvents() {
     e.target.classList.add("active");
     state.alertFilter = e.target.dataset.status;
     loadAlerts().catch((err) => showBanner(err.message, "error"));
+  });
+
+  document.getElementById("audit-filter").addEventListener("click", (e) => {
+    if (!e.target.matches(".seg")) return;
+    e.currentTarget.querySelectorAll(".seg").forEach((b) => b.classList.remove("active"));
+    e.target.classList.add("active");
+    state.auditFilter = e.target.dataset.outcome;
+    loadAudit().catch((err) => showBanner(err.message, "error"));
   });
 
   document.getElementById("logs-form").addEventListener("submit", (e) => {

@@ -51,6 +51,28 @@ def test_cli_direct_status_services_logs_and_alerts_json(
     assert alerts_data["open_count"] == 0
 
 
+def test_cli_direct_restart_reload_and_audit(tmp_path: Path, monkeypatch: object) -> None:
+    for key, val in _sim_env(tmp_path).items():
+        monkeypatch.setenv(key, val)  # type: ignore[attr-defined]
+    monkeypatch.setenv("LINUXOPS_CONTROL_ALLOWLIST", "cron,netwatch")  # type: ignore[attr-defined]
+
+    denied = runner.invoke(cli_app, ["restart", "ssh", "--direct"])
+    assert denied.exit_code == 1
+
+    ok_restart = runner.invoke(cli_app, ["restart", "cron", "--direct", "--json"])
+    assert ok_restart.exit_code == 0, ok_restart.output
+    assert json.loads(ok_restart.output)["unit"] == "cron.service"
+
+    ok_reload = runner.invoke(cli_app, ["reload", "netwatch", "--direct", "--json"])
+    assert ok_reload.exit_code == 0, ok_reload.output
+    assert json.loads(ok_reload.output)["action"] == "reload"
+
+    audit_res = runner.invoke(cli_app, ["audit", "--direct", "--json"])
+    assert audit_res.exit_code == 0, audit_res.output
+    audit_data = json.loads(audit_res.output)
+    assert audit_data["count"] == 3
+
+
 def test_cli_rejects_conflicting_flags_and_invalid_unit(
     tmp_path: Path, monkeypatch: object
 ) -> None:
@@ -77,6 +99,7 @@ def test_dashboard_and_static_assets_are_served(tmp_path: Path) -> None:
         index = client.get("/")
         assert index.status_code == 200
         assert "LinuxOps" in index.text
+        assert 'data-tab="audit"' in index.text
 
         css = client.get("/static/styles.css")
         assert css.status_code == 200
@@ -84,5 +107,5 @@ def test_dashboard_and_static_assets_are_served(tmp_path: Path) -> None:
 
         js = client.get("/static/app.js")
         assert js.status_code == 200
-        assert "/api/v1/health" in js.text
+        assert "/api/v1/audit" in js.text
 

@@ -33,6 +33,7 @@
     <button class="tab" data-tab="alerts" type="button">
       Alerts <span class="badge" id="alerts-badge">0</span>
     </button>
+    <button class="tab" data-tab="audit" type="button">Audit</button>
     <button class="tab" data-tab="settings" type="button">Settings</button>
   </nav>
 
@@ -140,6 +141,13 @@
             <button class="seg" data-state="failed" type="button">Failed</button>
           </div>
         </div>
+
+        <div id="control-token-bar" class="token-bar hidden">
+          <label class="token-label" for="api-token-input">API Token (in-memory only):</label>
+          <input type="password" id="api-token-input" placeholder="Paste LINUXOPS_API_TOKEN for allowlisted actions" autocomplete="off" />
+          <span class="muted" id="allowlist-hint"></span>
+        </div>
+
         <div class="table-wrap">
           <table>
             <thead>
@@ -150,6 +158,7 @@
                 <th>Enabled</th>
                 <th>Watched</th>
                 <th>Description</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody id="services-body"></tbody>
@@ -237,8 +246,70 @@
       </article>
     </section>
 
+    <!-- AUDIT -->
+    <section id="tab-audit" class="panel-group">
+      <article class="card">
+        <div class="card-header">
+          <div>
+            <h2>Operations Audit Log</h2>
+            <p class="muted">Immutable record of all allowlisted, denied, and failed actions</p>
+          </div>
+          <div class="segmented" id="audit-filter">
+            <button class="seg active" data-outcome="" type="button">All</button>
+            <button class="seg" data-outcome="success" type="button">Success</button>
+            <button class="seg" data-outcome="denied" type="button">Denied</button>
+            <button class="seg" data-outcome="failed" type="button">Failed</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="mono-table">
+            <thead>
+              <tr>
+                <th>Timestamp (UTC)</th>
+                <th>Outcome</th>
+                <th>Source</th>
+                <th>Client</th>
+                <th>Action</th>
+                <th>Unit</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody id="audit-body"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
     <!-- SETTINGS -->
     <section id="tab-settings" class="panel-group">
+      <article class="card">
+        <div class="card-header">
+          <div>
+            <h2>Security &amp; Notifications (Env-Only)</h2>
+            <p class="muted">Configured exclusively via environment variables; never mutable via API</p>
+          </div>
+          <button class="btn btn-primary" id="test-webhook-btn" type="button">Send Test Webhook</button>
+        </div>
+        <div class="meta-grid">
+          <div class="meta-item">
+            <span class="kpi-label">Service Control</span>
+            <strong id="meta-control">--</strong>
+          </div>
+          <div class="meta-item">
+            <span class="kpi-label">Control Allowlist</span>
+            <strong id="meta-allowlist">--</strong>
+          </div>
+          <div class="meta-item">
+            <span class="kpi-label">Outbound Webhook</span>
+            <strong id="meta-webhook">--</strong>
+          </div>
+        </div>
+        <div class="token-bar" style="margin-top: 0.9rem;">
+          <label class="token-label" for="webhook-token-input">API Token (in-memory only):</label>
+          <input type="password" id="webhook-token-input" placeholder="Required to send a test webhook" autocomplete="off" />
+        </div>
+      </article>
+
       <article class="card">
         <div class="card-header">
           <div>

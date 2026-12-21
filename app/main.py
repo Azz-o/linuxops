@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__
+from app.alerts.webhooks import WebhookNotifier
 from app.api.router import api_router
 from app.collectors.base import SystemCollector
 from app.runtime import LinuxOpsRuntime
@@ -22,10 +23,11 @@ def create_app(
     *,
     environ: Mapping[str, str] | None = None,
     collector: SystemCollector | None = None,
+    notifier: WebhookNotifier | None = None,
     start_scheduler: bool = True,
 ) -> FastAPI:
     """Create and wire the FastAPI application and dark-mode dashboard."""
-    runtime = LinuxOpsRuntime(environ=environ, collector=collector)
+    runtime = LinuxOpsRuntime(environ=environ, collector=collector, notifier=notifier)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -40,7 +42,7 @@ def create_app(
     app = FastAPI(
         title="LinuxOps",
         version=__version__,
-        description="Linux-first read-only system observability and diagnostics API.",
+        description="Linux-first system observability, diagnostics, and safe operations API.",
         lifespan=lifespan,
     )
     app.state.runtime = runtime

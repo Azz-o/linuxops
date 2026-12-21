@@ -12,13 +12,19 @@ from rich.panel import Panel
 from rich.table import Table
 
 from app.collectors.base import ServiceFilter
-from app.collectors.models import LogLevel
+from app.collectors.models import LogLevel, ServiceAction
+from app.database.models import AuditOutcome
 from app.database.repository import AlertFilter
 from app.runtime import LinuxOpsRuntime
+from app.services.control import (
+    ControlDisabledError,
+    ServiceActionFailedError,
+    UnitNotAllowedError,
+)
 
 app = typer.Typer(
     name="linuxops",
-    help="Linux-first read-only system observability and diagnostics CLI.",
+    help="Linux-first system observability, diagnostics, and allowlisted operations CLI.",
     no_args_is_help=True,
 )
 console = Console()
@@ -50,6 +56,18 @@ def _format_uptime(seconds: int) -> str:
     return f"{minutes}m"
 
 
+def _handle_api_response(resp: httpx.Response) -> dict[str, Any]:
+    if resp.status_code >= 400:
+        detail = resp.text
+        try:
+            detail = str(resp.json().get("detail", detail))
+        except ValueError:
+            pass
+        console.print(f"[red]API error ({resp.status_code}):[/red] {detail}")
+        raise typer.Exit(code=1)
+    return dict(resp.json())
+
+
 def _api_get(api_url: str, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     clean_params = {k: v for k, v in (params or {}).items() if v is not None}
     try:
@@ -61,17 +79,21 @@ def _api_get(api_url: str, path: str, params: dict[str, Any] | None = None) -> d
             "Start the daemon or re-run with [bold]--direct[/bold]."
         )
         raise typer.Exit(code=1) from exc
+    return _handle_api_response(resp)
 
-    if resp.status_code >= 400:
-        detail = resp.text
-        try:
-            detail = str(resp.json().get("detail", detail))
-        except ValueError:
-            pass
-        console.print(f"[red]API error ({resp.status_code}):[/red] {detail}")
-        raise typer.Exit(code=1)
 
-    return dict(resp.json())
+def _api_post(api_url: str, path: str, token: str | None = None) -> dict[str, Any]:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        with httpx.Client(base_url=api_url.rstrip("/"), timeout=15.0) as client:
+            resp = client.post(path, headers=headers)
+    except httpx.HTTPError as exc:
+        console.print(
+            f"[red]Cannot reach LinuxOps API at {api_url}[/red] ({exc}). "
+            "Start the daemon or re-run with [bold]--direct[/bold]."
+        )
+        raise typer.Exit(code=1) from exc
+    return _handle_api_response(resp)
 
 
 def _direct_runtime() -> LinuxOpsRuntime:
@@ -95,22 +117,22 @@ def status(
         rt = _direct_runtime()
         inventory = rt.telemetry.get_inventory().model_dump(mode="json")
         snapshot = rt.telemetry.get_current_snapshot(top_n=top_n).model_dump(mode="json")
-        alerts = rt.alerts.list_alerts(status="open", limit=100).model_dump(mode="json")
+        alerts_data = rt.alerts.list_alerts(status="open", limit=100).model_dump(mode="json")
     else:
         inventory = _api_get(api_url, "/api/v1/system/inventory")
         snapshot = _api_get(api_url, "/api/v1/metrics/current", params={"top_n": top_n})
-        alerts = _api_get(api_url, "/api/v1/alerts", params={"status": "open"})
+        alerts_data = _api_get(api_url, "/api/v1/alerts", params={"status": "open"})
 
     payload = {
         "inventory": inventory,
         "snapshot": snapshot,
-        "open_alerts": alerts["open_count"],
+        "open_alerts": alerts_data["open_count"],
     }
     if as_json:
         _emit_json(payload)
         return
 
-    open_count = int(alerts["open_count"])
+    open_count = int(alerts_data["open_count"])
     alert_badge = f"[bold red]{open_count} OPEN[/bold red]" if open_count else "[green]0[/green]"
     load_str = (
         f"{snapshot['load_1m']:.2f} / {snapshot['load_5m']:.2f} / {snapshot['load_15m']:.2f}"
@@ -225,6 +247,103 @@ def services(
             str(unit["description"]),
         )
     console.print(table)
+
+
+def _run_service_action(
+    *,
+    unit: str,
+    action: ServiceAction,
+    token: str | None,
+    as_json: bool,
+    direct: bool,
+    api_url: str,
+) -> None:
+    if direct:
+        try:
+            res = (
+                _direct_runtime()
+                .control.execute_action(
+                    unit=unit,
+                    action=action,
+                    source="cli",
+                    client_ip="local",
+                    require_api_token=False,
+                )
+                .model_dump(mode="json")
+            )
+        except (ControlDisabledError, UnitNotAllowedError) as exc:
+            console.print(f"[red]Denied:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+        except ValueError as exc:
+            console.print(f"[red]Invalid unit:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+        except ServiceActionFailedError as exc:
+            console.print(f"[red]Failed:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+    else:
+        res = _api_post(api_url, f"/api/v1/services/{unit}/{action}", token=token)
+
+    if as_json:
+        _emit_json(res)
+        return
+
+    console.print(
+        f"[bold green]OK[/bold green] {res['action']} [bold]{res['unit']}[/bold]: {res['detail']}"
+    )
+
+
+@app.command()
+def restart(
+    unit: Annotated[str, typer.Argument(help="Allowlisted systemd .service unit to restart.")],
+    token: Annotated[
+        str | None,
+        typer.Option("--token", envvar="LINUXOPS_API_TOKEN", help="API bearer token."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Emit machine-readable JSON.")] = False,
+    direct: Annotated[
+        bool, typer.Option("--direct", help="Execute directly against local collector/Polkit.")
+    ] = False,
+    api_url: Annotated[
+        str,
+        typer.Option("--api-url", envvar="LINUXOPS_API_URL", help="LinuxOps API base URL."),
+    ] = DEFAULT_API_URL,
+) -> None:
+    """Restart an allowlisted systemd service and record an audit event."""
+    _run_service_action(
+        unit=unit,
+        action="restart",
+        token=token,
+        as_json=as_json,
+        direct=direct,
+        api_url=api_url,
+    )
+
+
+@app.command()
+def reload(
+    unit: Annotated[str, typer.Argument(help="Allowlisted systemd .service unit to reload.")],
+    token: Annotated[
+        str | None,
+        typer.Option("--token", envvar="LINUXOPS_API_TOKEN", help="API bearer token."),
+    ] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Emit machine-readable JSON.")] = False,
+    direct: Annotated[
+        bool, typer.Option("--direct", help="Execute directly against local collector/Polkit.")
+    ] = False,
+    api_url: Annotated[
+        str,
+        typer.Option("--api-url", envvar="LINUXOPS_API_URL", help="LinuxOps API base URL."),
+    ] = DEFAULT_API_URL,
+) -> None:
+    """Reload an allowlisted systemd service and record an audit event."""
+    _run_service_action(
+        unit=unit,
+        action="reload",
+        token=token,
+        as_json=as_json,
+        direct=direct,
+        api_url=api_url,
+    )
 
 
 @app.command()
@@ -377,6 +496,71 @@ def alerts(
             f"{alert['observed_value']:.1f}",
             str(alert["consecutive_hits"]),
             str(alert["message"]),
+        )
+    console.print(table)
+
+
+@app.command()
+def audit(
+    outcome: Annotated[
+        AuditOutcome | None,
+        typer.Option("--outcome", help="Filter by outcome (success, denied, failed)."),
+    ] = None,
+    limit: Annotated[
+        int, typer.Option("--limit", "-n", min=1, max=500, help="Maximum audit events.")
+    ] = 50,
+    as_json: Annotated[bool, typer.Option("--json", help="Emit machine-readable JSON.")] = False,
+    direct: Annotated[
+        bool, typer.Option("--direct", help="Read SQLite directly without calling the API.")
+    ] = False,
+    api_url: Annotated[
+        str,
+        typer.Option("--api-url", envvar="LINUXOPS_API_URL", help="LinuxOps API base URL."),
+    ] = DEFAULT_API_URL,
+) -> None:
+    """Show the immutable audit log of service control and auth events."""
+    if direct:
+        data = (
+            _direct_runtime()
+            .control.list_audit_events(outcome=outcome, limit=limit)
+            .model_dump(mode="json")
+        )
+    else:
+        data = _api_get(
+            api_url,
+            "/api/v1/audit",
+            params={"outcome": outcome, "limit": limit},
+        )
+
+    if as_json:
+        _emit_json(data)
+        return
+
+    table = Table(title=f"Audit Log ({data['count']} events)")
+    table.add_column("Timestamp (UTC)", no_wrap=True)
+    table.add_column("Outcome", no_wrap=True)
+    table.add_column("Source", no_wrap=True)
+    table.add_column("Client")
+    table.add_column("Action")
+    table.add_column("Unit", style="bold")
+    table.add_column("Detail")
+
+    for ev in data["events"]:
+        out = str(ev["outcome"])
+        if out == "success":
+            out_fmt = "[green]success[/green]"
+        elif out == "denied":
+            out_fmt = "[yellow]denied[/yellow]"
+        else:
+            out_fmt = "[bold red]failed[/bold red]"
+        table.add_row(
+            str(ev["recorded_at"])[:19].replace("T", " "),
+            out_fmt,
+            str(ev["source"]),
+            str(ev["client_ip"]),
+            str(ev["action"]),
+            str(ev["unit"]),
+            str(ev["detail"]),
         )
     console.print(table)
 

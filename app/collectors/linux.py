@@ -21,8 +21,11 @@ from app.collectors.models import (
     LogQuery,
     ProcessInfo,
     ResourceSnapshot,
+    ServiceAction,
+    ServiceActionResult,
     ServiceUnit,
     SystemInventory,
+    canonical_service_unit,
     normalize_unit_base,
 )
 
@@ -223,7 +226,7 @@ def parse_journal_lines(raw_text: str) -> list[LogEntry]:
 
 
 class LinuxCollector:
-    """Read-only Linux collector using psutil, /proc, statvfs, systemctl, and journalctl."""
+    """Linux collector using psutil, /proc, statvfs, systemctl, and journalctl."""
 
     def __init__(
         self,
@@ -233,7 +236,9 @@ class LinuxCollector:
         self._timeout = command_timeout_sec
         self._now_fn = now_fn or (lambda: datetime.now(UTC))
 
-    def _run_cmd(self, args: list[str]) -> subprocess.CompletedProcess[str] | None:
+    def _run_cmd(
+        self, args: list[str], timeout: float | None = None
+    ) -> subprocess.CompletedProcess[str] | None:
         try:
             return subprocess.run(
                 args,
@@ -241,7 +246,7 @@ class LinuxCollector:
                 text=True,
                 check=False,
                 shell=False,
-                timeout=self._timeout,
+                timeout=self._timeout if timeout is None else timeout,
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
@@ -459,4 +464,46 @@ class LinuxCollector:
             needle = query.search.lower()
             entries = [e for e in entries if needle in e.message.lower()]
         return entries[: query.limit]
+
+    def execute_service_action(
+        self,
+        unit: str,
+        action: ServiceAction,
+    ) -> ServiceActionResult:
+        now = self._now_fn()
+        canonical = canonical_service_unit(unit)
+        if action not in ("restart", "reload"):
+            msg = f"Unsupported service action: {action!r}"
+            raise ValueError(msg)
+
+        proc = self._run_cmd(
+            ["systemctl", "--no-ask-password", action, canonical],
+            timeout=15.0,
+        )
+        if proc is None:
+            return ServiceActionResult(
+                unit=canonical,
+                action=action,
+                success=False,
+                detail="systemctl failed to execute or timed out.",
+                executed_at=now,
+            )
+
+        if proc.returncode == 0:
+            return ServiceActionResult(
+                unit=canonical,
+                action=action,
+                success=True,
+                detail=f"systemctl {action} {canonical} succeeded.",
+                executed_at=now,
+            )
+
+        err = proc.stderr.strip() or proc.stdout.strip() or f"exit status {proc.returncode}"
+        return ServiceActionResult(
+            unit=canonical,
+            action=action,
+            success=False,
+            detail=err,
+            executed_at=now,
+        )
 

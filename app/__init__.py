@@ -1,4 +1,4 @@
-"""LinuxOps system observability toolkit."""
+"""LinuxOps system observability and safe operations toolkit."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 

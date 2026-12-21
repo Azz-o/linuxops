@@ -7,9 +7,10 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.collectors.models import validate_unit_name
+from app.collectors.models import canonical_service_unit, validate_unit_name
 
 CollectorMode = Literal["linux", "simulated"]
+WebhookFormat = Literal["generic", "discord", "telegram"]
 
 DEFAULT_WATCHED_SERVICES: tuple[str, ...] = ("ssh", "cron", "systemd-journald")
 
@@ -21,6 +22,12 @@ ENV_VAR_MAP: dict[str, str] = {
     "poll_interval_sec": "LINUXOPS_POLL_INTERVAL_SEC",
     "retention_hours": "LINUXOPS_RETENTION_HOURS",
     "watched_services": "LINUXOPS_WATCHED_SERVICES",
+    "api_token": "LINUXOPS_API_TOKEN",
+    "control_allowlist": "LINUXOPS_CONTROL_ALLOWLIST",
+    "webhook_url": "LINUXOPS_WEBHOOK_URL",
+    "webhook_format": "LINUXOPS_WEBHOOK_FORMAT",
+    "webhook_timeout_sec": "LINUXOPS_WEBHOOK_TIMEOUT_SEC",
+    "telegram_chat_id": "LINUXOPS_TELEGRAM_CHAT_ID",
 }
 
 RUNTIME_DB_FIELDS: frozenset[str] = frozenset(
@@ -28,12 +35,25 @@ RUNTIME_DB_FIELDS: frozenset[str] = frozenset(
 )
 
 
-def _parse_watched_services(raw: str | tuple[str, ...] | list[str]) -> tuple[str, ...]:
+def _split_csv(raw: str | tuple[str, ...] | list[str]) -> list[str]:
     if isinstance(raw, str):
-        items = [part.strip() for part in raw.split(",") if part.strip()]
-    else:
-        items = [str(part).strip() for part in raw if str(part).strip()]
-    return tuple(validate_unit_name(item) for item in items)
+        return [part.strip() for part in raw.split(",") if part.strip()]
+    return [str(part).strip() for part in raw if str(part).strip()]
+
+
+def _parse_watched_services(raw: str | tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    return tuple(validate_unit_name(item) for item in _split_csv(raw))
+
+
+def _parse_control_allowlist(raw: str | tuple[str, ...] | list[str]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in _split_csv(raw):
+        canonical = canonical_service_unit(item)
+        if canonical not in seen:
+            seen.add(canonical)
+            ordered.append(canonical)
+    return tuple(ordered)
 
 
 class AppConfig(BaseModel):
@@ -48,6 +68,15 @@ class AppConfig(BaseModel):
     poll_interval_sec: int = Field(default=15, ge=5, le=3600)
     retention_hours: int = Field(default=72, ge=1, le=720)
     watched_services: tuple[str, ...] = DEFAULT_WATCHED_SERVICES
+
+    # Env-only security & notification controls (never mutable via SQLite/API)
+    api_token: str | None = Field(default=None, repr=False)
+    control_allowlist: tuple[str, ...] = ()
+    webhook_url: str | None = Field(default=None, repr=False)
+    webhook_format: WebhookFormat = "generic"
+    webhook_timeout_sec: float = Field(default=5.0, ge=1.0, le=30.0)
+    telegram_chat_id: str | None = None
+
     env_locked_fields: frozenset[str] = Field(default_factory=frozenset)
 
     @field_validator("watched_services", mode="before")
@@ -56,6 +85,31 @@ class AppConfig(BaseModel):
         cls, value: str | tuple[str, ...] | list[str]
     ) -> tuple[str, ...]:
         return _parse_watched_services(value)
+
+    @field_validator("control_allowlist", mode="before")
+    @classmethod
+    def _validate_control_allowlist(
+        cls, value: str | tuple[str, ...] | list[str]
+    ) -> tuple[str, ...]:
+        return _parse_control_allowlist(value)
+
+    @field_validator("webhook_url")
+    @classmethod
+    def _validate_webhook_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        if not cleaned.startswith(("http://", "https://")):
+            msg = "LINUXOPS_WEBHOOK_URL must start with http:// or https://"
+            raise ValueError(msg)
+        return cleaned
+
+    @property
+    def control_enabled(self) -> bool:
+        """Fail closed: API control requires both a token and an allowlist."""
+        return bool(self.api_token and self.control_allowlist)
 
     def is_locked(self, field_name: str) -> bool:
         return field_name in self.env_locked_fields

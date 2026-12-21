@@ -1,0 +1,35 @@
+/*
+ * Install to: /etc/polkit-1/rules.d/50-linuxops.rules
+ * Ownership:  root:root (mode 0644)
+ *
+ * Allows the non-root `linuxops` daemon user to restart/reload ONLY the
+ * explicitly allowlisted systemd units over D-Bus without sudo or SUID.
+ * Keep this list synchronized with LINUXOPS_CONTROL_ALLOWLIST in /etc/linuxops/linuxops.env.
+ */
+polkit.addRule(function(action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    if (subject.user !== "linuxops") {
+        return polkit.Result.NOT_HANDLED;
+    }
+
+    var allowedUnits = [
+        "cron.service",
+        "netwatch.service"
+    ];
+    var allowedVerbs = [
+        "restart",
+        "reload"
+    ];
+
+    var unit = action.lookup("unit");
+    var verb = action.lookup("verb");
+
+    if (allowedUnits.indexOf(unit) !== -1 && allowedVerbs.indexOf(verb) !== -1) {
+        return polkit.Result.YES;
+    }
+
+    return polkit.Result.NOT_HANDLED;
+});
+

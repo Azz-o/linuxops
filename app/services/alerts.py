@@ -57,6 +57,10 @@ class SettingsView(BaseModel):
     watched_services: list[str]
     locked_by_env: dict[str, bool]
     alert_rules: list[AlertRule]
+    control_enabled: bool
+    control_allowlist: list[str]
+    webhook_configured: bool
+    webhook_format: str
 
 
 class AlertService:
@@ -95,6 +99,10 @@ class AlertService:
             watched_services=list(cfg.watched_services),
             locked_by_env=locked_map,
             alert_rules=self._repo.list_alert_rules(),
+            control_enabled=cfg.control_enabled,
+            control_allowlist=list(cfg.control_allowlist),
+            webhook_configured=bool(cfg.webhook_url),
+            webhook_format=cfg.webhook_format,
         )
 
     def update_settings(self, patch: SettingsPatch) -> SettingsView:
@@ -116,14 +124,12 @@ class AlertService:
                 raise SettingLockedError("watched_services")
             pending_db["watched_services"] = ",".join(patch.watched_services)
 
-        # Validate merged config before writing anything to SQLite
         if pending_db:
             merged_db = {**self._repo.get_settings(), **pending_db}
             validated_cfg = AppConfig.from_env(environ=self._environ, db_overrides=merged_db)
         else:
             validated_cfg = cfg
 
-        # Validate alert rule keys exist before applying mutations
         if patch.alert_rules:
             known_keys = {rule.rule_key for rule in self._repo.list_alert_rules()}
             for rule_patch in patch.alert_rules:

@@ -7,6 +7,8 @@ from app.collectors.models import (
     LogEntry,
     LogQuery,
     ResourceSnapshot,
+    ServiceAction,
+    ServiceActionResult,
     ServiceUnit,
     SystemInventory,
 )
@@ -16,7 +18,7 @@ ServiceFilter = Literal["all", "failed", "watched"]
 
 @runtime_checkable
 class SystemCollector(Protocol):
-    """Read-only host telemetry contract shared by Linux and Simulated collectors."""
+    """Host telemetry and allowlisted service-control contract."""
 
     def get_inventory(self) -> SystemInventory: ...
 
@@ -29,4 +31,10 @@ class SystemCollector(Protocol):
     ) -> list[ServiceUnit]: ...
 
     def query_logs(self, query: LogQuery) -> list[LogEntry]: ...
+
+    def execute_service_action(
+        self,
+        unit: str,
+        action: ServiceAction,
+    ) -> ServiceActionResult: ...
 

@@ -1,30 +1,30 @@
-# LinuxOps — Linux System Operations Toolkit (v1.0.0)
+# LinuxOps — Linux System Operations Toolkit (v1.1.0)
 
-**Linux-first, read-only system observability and diagnostics toolkit.**  
-Designed as the host-layer companion to **NetWatch** (network-layer monitoring). Deploys natively as a hardened, non-root `systemd` service while keeping Docker strictly for reproducible CI and isolated testing.
+**Linux-first system observability, diagnostics, and safe allowlisted operations toolkit.**  
+Built as the host-layer companion to **NetWatch** (network-layer monitoring). Deploys natively as a hardened, non-root `systemd` service while keeping Docker strictly for reproducible CI and isolated testing.
 
 ---
 
-## What v1.0.0 Does
+## Capabilities
 
 - **System Inventory:** Hostname, OS/distro, kernel, architecture, CPU model/cores, RAM/swap totals, boot time, uptime, and primary IP.
 - **Resource & Storage Telemetry:** CPU %, load averages (1/5/15m), RAM/swap %, per-mount capacity, **inode exhaustion (`statvfs`)**, read-only filesystem detection (`/proc/mounts`), top processes, and zombie counts.
 - **Systemd Service Inspector:** Lists services with active/sub/enabled states, highlights failed units, and tracks watched critical units.
+- **Safe Allowlisted Service Control (`v1.1.0`):** `restart` and `reload` restricted strictly to `.service` units listed in env-only `LINUXOPS_CONTROL_ALLOWLIST`, protected by constant-time token verification (`LINUXOPS_API_TOKEN`) and authorized on Linux via scoped **Polkit rules** (no `sudo`, no SUID, `NoNewPrivileges=true` preserved). Fails closed (`503`) if unconfigured.
+- **Immutable Operations Audit Log (`v1.1.0`):** Append-only `audit_events` SQLite table recording every `success`, `denied`, and `failed` control and auth attempt (`GET /api/v1/audit`, `linuxops audit`, and dashboard Audit tab).
 - **Journald Log Analyzer:** Queries `journalctl --output=json` (`shell=False`, bounded timeout, strict unit-name regex) by unit, syslog level, time window, and keyword.
-- **Alert Engine:** Evaluates CPU, RAM, disk, inode, read-only mount, zombie, and failed-watched-unit rules with sustained-poll hysteresis and `OPEN`/`RESOLVED` persistence in SQLite.
-- **Interfaces:** FastAPI `/api/v1/*` backend, zero-CDN minimalist dark Web UI, and a 4-command Typer + Rich CLI (`--json` and `--direct` fallback).
-
-> **Design boundary:** `v1.0.0` is strictly read-only on host OS state. Service control actions (`restart`/`reload` behind auth, explicit `sudoers` allowlists, and audit logging) belong in `v1.1.0`.
+- **Sustained Alert Engine & Transition Webhooks (`v1.1.0`):** Evaluates CPU, RAM, disk, inode, read-only mount, zombie, and failed-watched-unit rules with sustained-poll hysteresis, `OPEN`/`RESOLVED` persistence in SQLite, and transition-only outbound webhooks (**Generic JSON**, **Discord**, **Telegram**).
+- **Interfaces:** FastAPI `/api/v1/*` backend, zero-CDN minimalist dark Web UI, and Typer + Rich CLI (`--json` and `--direct` fallback).
 
 ---
 
 ## Roadmap
 
-| Version | Focus |
-| --- | --- |
-| **v1.0.0** | Read-only observability daemon, `/api/v1/*`, dark Web UI, 4-command CLI, hardened `systemd` unit |
-| **v1.1.0** | Authenticated allowlisted service controls, action audit log, webhook notifications |
-| **v1.2.0** | Diagnostic export bundle (`diag-bundle`), Prometheus `/metrics`, NetWatch host-health link |
+| Version | Focus | Status |
+| --- | --- | --- |
+| **v1.0.0** | Read-only observability daemon, `/api/v1/*`, dark Web UI, 4-command CLI, hardened `systemd` unit | Released |
+| **v1.1.0** | Fail-closed allowlisted service controls (Polkit), immutable audit log, transition-only webhooks | Released |
+| **v1.2.0** | Diagnostic export bundle (`diag-bundle`), Prometheus `/metrics`, NetWatch host-health link | Planned |
 
 ---
 
@@ -39,14 +39,17 @@ pip install -e ".[dev]"
 ruff check .
 pytest -v
 
-# Start the API and dark-mode dashboard ([http://127.0.0.1:8080](http://127.0.0.1:8080))
+# Start in read-only mode ([http://127.0.0.1:8080](http://127.0.0.1:8080))
 uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8080
 ```
 
-To test without host permissions or on non-systemd environments, switch to deterministic simulated fixtures:
+To test v1.1.0 allowlisted controls locally with deterministic simulated fixtures:
 
 ```bash
-LINUXOPS_COLLECTOR_MODE=simulated uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8080
+LINUXOPS_COLLECTOR_MODE=simulated \
+LINUXOPS_API_TOKEN=dev-local-token \
+LINUXOPS_CONTROL_ALLOWLIST=cron,netwatch \
+uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8080
 ```
 
 ---
@@ -56,6 +59,7 @@ LINUXOPS_COLLECTOR_MODE=simulated uvicorn app.main:create_app --factory --host 1
 Queries the local daemon API by default (`http://127.0.0.1:8080` or `LINUXOPS_API_URL`). Pass `--direct` if the daemon is down, and `--json` for scripting (`jq`, cron).
 
 ```bash
+# Observability
 linuxops status
 linuxops status --direct --top 10
 linuxops status --json | jq '.snapshot.cpu_percent'
@@ -68,29 +72,38 @@ linuxops logs --search inode --limit 25 --json
 
 linuxops alerts --open
 linuxops alerts --resolved
+
+# Safe Operations & Audit (v1.1.0)
+linuxops restart cron --token "$LINUXOPS_API_TOKEN"
+linuxops reload netwatch --token "$LINUXOPS_API_TOKEN" --json
+linuxops audit --outcome denied
+linuxops audit --direct --limit 20
 ```
 
 ---
 
 ## REST API (`/api/v1/`)
 
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `GET` | `/api/v1/health` | Version, collector mode, SQLite status, scheduler poll count & last error |
-| `GET` | `/api/v1/system/inventory` | Static host OS, kernel, CPU, RAM, uptime, and primary IP |
-| `GET` | `/api/v1/metrics/current` | Live snapshot (`?top_n=5`), mounts, inodes, read-only flags, top processes |
-| `GET` | `/api/v1/metrics/history` | Rolling SQLite time-series (`?window=1h\|6h\|24h\|72h&mountpoint=/`) |
-| `GET` | `/api/v1/services` | `systemd` units (`?state=all\|failed\|watched`) + summary counts |
-| `GET` | `/api/v1/logs` | Filtered `journald` entries (`?unit=&level=err&since=1h&search=&limit=100`) |
-| `GET` | `/api/v1/alerts` | Alert history (`?status=open\|resolved\|all&limit=100`) |
-| `GET` | `/api/v1/settings` | Effective runtime config, `locked_by_env` flags, and alert rules |
-| `PATCH` | `/api/v1/settings` | Update unlocked runtime settings or alert rules (`409` if env-locked) |
+| Method | Endpoint | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/health` | Read | Version, collector mode, SQLite status, scheduler & webhook status |
+| `GET` | `/api/v1/system/inventory` | Read | Host OS, kernel, CPU, RAM, uptime, and primary IP |
+| `GET` | `/api/v1/metrics/current` | Read | Live snapshot (`?top_n=5`), mounts, inodes, read-only flags, top processes |
+| `GET` | `/api/v1/metrics/history` | Read | Rolling SQLite time-series (`?window=1h\|6h\|24h\|72h&mountpoint=/`) |
+| `GET` | `/api/v1/services` | Read | `systemd` units (`?state=all\|failed\|watched`) + summary counts |
+| `POST` | `/api/v1/services/{unit}/{action}` | Bearer / `X-API-Key` | Execute `restart` or `reload` on an allowlisted `.service` unit (`503`/`401`/`403`) |
+| `GET` | `/api/v1/logs` | Read | Filtered `journald` entries (`?unit=&level=err&since=1h&search=&limit=100`) |
+| `GET` | `/api/v1/alerts` | Read | Alert history (`?status=open\|resolved\|all&limit=100`) |
+| `POST` | `/api/v1/webhooks/test` | Bearer / `X-API-Key` | Dispatch a synthetic test payload to the configured webhook |
+| `GET` | `/api/v1/audit` | Read | Immutable operations audit log (`?outcome=success\|denied\|failed&limit=100`) |
+| `GET` | `/api/v1/settings` | Read | Effective runtime config, `locked_by_env` flags, alert rules, non-secret control/webhook status |
+| `PATCH` | `/api/v1/settings` | Runtime | Update unlocked runtime settings or alert rules (`409` if env-locked) |
 
 ---
 
 ## Configuration & Precedence
 
-Settings resolve in strict order: **Environment Variables (`LINUXOPS_*`) > SQLite Runtime Settings > Hardcoded Defaults**.
+Settings resolve in strict order: **Environment Variables (`LINUXOPS_*`) > SQLite Runtime Settings > Hardcoded Defaults**. Security and notification keys are **env-only** and cannot be injected or read back in full via SQLite or the API.
 
 | Variable | Default | DB-Editable | Purpose |
 | --- | --- | --- | --- |
@@ -101,8 +114,12 @@ Settings resolve in strict order: **Environment Variables (`LINUXOPS_*`) > SQLit
 | `LINUXOPS_POLL_INTERVAL_SEC` | `15` | Yes | Polling cadence in seconds (`5–3600`) |
 | `LINUXOPS_RETENTION_HOURS` | `72` | Yes | Rolling SQLite retention window (`1–720`) |
 | `LINUXOPS_WATCHED_SERVICES` | `ssh,cron,systemd-journald` | Yes | Comma-separated critical `systemd` units |
-
-Infrastructure variables cannot be edited from the API/UI. Runtime variables pinned via environment variables return `409 Conflict` on `PATCH /api/v1/settings`.
+| `LINUXOPS_API_TOKEN` | *(unset)* | No | Required Bearer/`X-API-Key` secret for control & webhook-test endpoints |
+| `LINUXOPS_CONTROL_ALLOWLIST` | *(empty)* | No | Comma-separated `.service` units permitted for `restart`/`reload` |
+| `LINUXOPS_WEBHOOK_URL` | *(unset)* | No | Outbound HTTP/HTTPS endpoint notified on `OPEN`/`RESOLVED` transitions |
+| `LINUXOPS_WEBHOOK_FORMAT` | `generic` | No | Payload format: `generic`, `discord`, or `telegram` |
+| `LINUXOPS_WEBHOOK_TIMEOUT_SEC` | `5.0` | No | Outbound HTTP timeout (`1.0–30.0`) |
+| `LINUXOPS_TELEGRAM_CHAT_ID` | *(unset)* | No | Target chat ID when `LINUXOPS_WEBHOOK_FORMAT=telegram` |
 
 ---
 
@@ -121,23 +138,31 @@ sudo /opt/linuxops/.venv/bin/pip install /opt/linuxops
 sudo chown -R root:linuxops /opt/linuxops
 sudo chmod -R o-w /opt/linuxops
 
-# 3. Install optional environment config
+# 3. Install environment config (edit to add LINUXOPS_API_TOKEN / allowlist / webhook if desired)
 sudo cp deploy/linuxops.env.example /etc/linuxops/linuxops.env
 sudo chown root:linuxops /etc/linuxops/linuxops.env
 sudo chmod 640 /etc/linuxops/linuxops.env
 
-# 4. Install, enable, and verify systemd service
+# 4. (Optional) Install Polkit rule to authorize allowlisted service restarts without sudo
+# Edit deploy/50-linuxops.rules first so allowedUnits matches LINUXOPS_CONTROL_ALLOWLIST.
+sudo cp deploy/50-linuxops.rules /etc/polkit-1/rules.d/50-linuxops.rules
+sudo chown root:root /etc/polkit-1/rules.d/50-linuxops.rules
+sudo chmod 644 /etc/polkit-1/rules.d/50-linuxops.rules
+
+# 5. Install, enable, and verify systemd service
 sudo cp deploy/linuxops.service /etc/systemd/system/linuxops.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now linuxops.service
 sudo systemctl status linuxops.service
 
-# 5. Audit sandboxing posture and live API health
+# 6. Audit sandboxing posture and live API health
 systemd-analyze security linuxops.service
 curl -s [http://127.0.0.1:8080/api/v1/health](http://127.0.0.1:8080/api/v1/health) | python3 -m json.tool
 ```
 
-*(Note: Keep `LINUXOPS_HOST=127.0.0.1` for SSH port-forwarding unless you intentionally place LinuxOps on a trusted LAN or behind a reverse proxy.)*
+### Why Polkit Instead of `sudo`?
+
+`deploy/linuxops.service` enforces `NoNewPrivileges=true`, `CapabilityBoundingSet=`, and `RestrictSUIDSGID=true`. Calling `sudo` inside that sandbox fails by design. Installing `deploy/50-linuxops.rules` lets `systemctl --no-ask-password restart <unit>` authorize directly with `systemd` over D-Bus strictly for user `linuxops` on the allowlisted units and verbs—with zero SUID binaries and zero privilege escalation.
 
 ---
 

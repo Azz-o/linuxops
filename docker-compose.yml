@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: linuxops:1.0.0
+    image: linuxops:1.1.0
     container_name: linuxops
     restart: unless-stopped
     read_only: true

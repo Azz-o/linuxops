@@ -7,7 +7,7 @@ from typing import Literal
 
 from app.alerts.models import DEFAULT_ALERT_RULES, AlertEvent, AlertRule
 from app.collectors.models import ResourceSnapshot
-from app.database.models import DiskSampleRecord, MetricSampleRecord
+from app.database.models import AuditEvent, AuditOutcome, DiskSampleRecord, MetricSampleRecord
 from app.database.session import SCHEMA_SQL, connect_sqlite
 
 AlertFilter = Literal["open", "resolved", "all"]
@@ -22,7 +22,7 @@ def from_utc_iso(raw: str) -> datetime:
 
 
 class LinuxOpsRepository:
-    """SQLite persistence layer for metrics, alert state, and runtime settings."""
+    """SQLite persistence layer for metrics, alerts, audit logs, and runtime settings."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
@@ -327,6 +327,67 @@ class LinuxOpsRepository:
                 """,
                 (to_utc_iso(resolved_at), alert_id),
             )
+
+    def record_audit_event(self, event: AuditEvent) -> AuditEvent:
+        with connect_sqlite(self.db_path) as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO audit_events
+                    (recorded_at, source, client_ip, unit, action, outcome, detail)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    to_utc_iso(event.recorded_at),
+                    event.source,
+                    event.client_ip,
+                    event.unit,
+                    event.action,
+                    event.outcome,
+                    event.detail,
+                ),
+            )
+            return event.model_copy(update={"id": cursor.lastrowid})
+
+    def list_audit_events(
+        self,
+        outcome: AuditOutcome | None = None,
+        limit: int = 100,
+    ) -> list[AuditEvent]:
+        with connect_sqlite(self.db_path) as conn:
+            if outcome is not None:
+                rows = conn.execute(
+                    """
+                    SELECT id, recorded_at, source, client_ip, unit, action, outcome, detail
+                    FROM audit_events
+                    WHERE outcome = ?
+                    ORDER BY recorded_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (outcome, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, recorded_at, source, client_ip, unit, action, outcome, detail
+                    FROM audit_events
+                    ORDER BY recorded_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+        return [
+            AuditEvent(
+                id=row["id"],
+                recorded_at=from_utc_iso(row["recorded_at"]),
+                source=row["source"],
+                client_ip=row["client_ip"],
+                unit=row["unit"],
+                action=row["action"],
+                outcome=row["outcome"],
+                detail=row["detail"],
+            )
+            for row in rows
+        ]
 
     def get_settings(self) -> dict[str, str]:
         with connect_sqlite(self.db_path) as conn:

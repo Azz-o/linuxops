@@ -7,15 +7,18 @@ from app.collectors.models import (
     LogQuery,
     ProcessInfo,
     ResourceSnapshot,
+    ServiceAction,
+    ServiceActionResult,
     ServiceUnit,
     SystemInventory,
+    canonical_service_unit,
 )
 from app.collectors.simulated import SimulatedCollector
 from app.config import CollectorMode
 
 
 def create_collector(mode: CollectorMode) -> SystemCollector:
-    """Instantiate the configured read-only system collector."""
+    """Instantiate the configured system collector."""
     if mode == "simulated":
         return SimulatedCollector()
     return LinuxCollector()
@@ -29,11 +32,14 @@ __all__ = [
     "LogQuery",
     "ProcessInfo",
     "ResourceSnapshot",
+    "ServiceAction",
+    "ServiceActionResult",
     "ServiceFilter",
     "ServiceUnit",
     "SimulatedCollector",
     "SystemCollector",
     "SystemInventory",
+    "canonical_service_unit",
     "create_collector",
 ]
 

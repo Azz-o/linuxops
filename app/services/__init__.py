@@ -6,6 +6,13 @@ from app.services.alerts import (
     SettingsPatch,
     SettingsView,
 )
+from app.services.control import (
+    AuditLogResponse,
+    ControlDisabledError,
+    ControlService,
+    ServiceActionFailedError,
+    UnitNotAllowedError,
+)
 from app.services.inspector import ServiceInspector, ServicesResponse, ServiceSummary
 from app.services.logs import LogAnalyzerService, LogsResponse, parse_since_to_minutes
 from app.services.telemetry import HistoryResponse, HistoryWindow, TelemetryService
@@ -13,11 +20,15 @@ from app.services.telemetry import HistoryResponse, HistoryWindow, TelemetryServ
 __all__ = [
     "AlertRulePatch",
     "AlertService",
+    "AuditLogResponse",
+    "ControlDisabledError",
+    "ControlService",
     "HistoryResponse",
     "HistoryWindow",
     "LogAnalyzerService",
     "LogsResponse",
     "RuleNotFoundError",
+    "ServiceActionFailedError",
     "ServiceInspector",
     "ServiceSummary",
     "ServicesResponse",
@@ -25,6 +36,7 @@ __all__ = [
     "SettingsPatch",
     "SettingsView",
     "TelemetryService",
+    "UnitNotAllowedError",
     "parse_since_to_minutes",
 ]
 

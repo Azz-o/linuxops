@@ -64,6 +64,23 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recorded_at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    client_ip TEXT NOT NULL,
+    unit TEXT NOT NULL,
+    action TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_events_recorded_at
+    ON audit_events (recorded_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_audit_events_outcome_recorded
+    ON audit_events (outcome, recorded_at DESC);
 """
 
 

@@ -162,6 +162,22 @@ body {
   gap: 1rem;
 }
 
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.9rem;
+}
+
+.meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -209,12 +225,50 @@ body {
   font-weight: 500;
   cursor: pointer;
 }
+.btn:hover { filter: brightness(1.1); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-primary {
   background: var(--cobalt);
   border-color: var(--cobalt);
   color: #ffffff;
 }
-.btn-primary:hover { filter: brightness(1.08); }
+.btn-sm {
+  padding: 0.24rem 0.55rem;
+  font-size: 0.76rem;
+}
+.btn-danger {
+  background: var(--red-soft);
+  border-color: var(--red);
+  color: #ffd4d6;
+}
+
+.action-group {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.token-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.9rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.token-label {
+  font-size: 0.8rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.token-bar input[type="password"] {
+  min-width: 260px;
+  flex: 1;
+}
 
 .segmented {
   display: inline-flex;
@@ -305,6 +359,7 @@ th {
 
 input[type="text"],
 input[type="number"],
+input[type="password"],
 select {
   background: var(--surface-2);
   border: 1px solid var(--border);

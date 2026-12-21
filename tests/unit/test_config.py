@@ -16,17 +16,25 @@ def test_defaults_when_no_env_or_db_overrides() -> None:
     assert cfg.poll_interval_sec == 15
     assert cfg.retention_hours == 72
     assert cfg.watched_services == ("ssh", "cron", "systemd-journald")
+    assert cfg.api_token is None
+    assert cfg.control_allowlist == ()
+    assert cfg.control_enabled is False
+    assert cfg.webhook_url is None
+    assert cfg.webhook_format == "generic"
     assert cfg.env_locked_fields == frozenset()
 
 
-def test_db_overrides_apply_without_locking() -> None:
+def test_db_overrides_apply_without_locking_and_cannot_inject_security_fields() -> None:
     cfg = AppConfig.from_env(
         environ={},
         db_overrides={
             "poll_interval_sec": 30,
             "retention_hours": 24,
             "watched_services": "ssh,netwatch",
-            "host": "0.0.0.0",  # Ignored: infrastructure setting cannot come from DB
+            "host": "0.0.0.0",
+            "api_token": "injected-secret",
+            "control_allowlist": "ssh.service",
+            "webhook_url": "https://evil.example/hook",
         },
     )
 
@@ -34,6 +42,9 @@ def test_db_overrides_apply_without_locking() -> None:
     assert cfg.retention_hours == 24
     assert cfg.watched_services == ("ssh", "netwatch")
     assert cfg.host == "127.0.0.1"
+    assert cfg.api_token is None
+    assert cfg.control_allowlist == ()
+    assert cfg.webhook_url is None
     assert not cfg.is_locked("poll_interval_sec")
     assert not cfg.is_locked("watched_services")
 
@@ -61,6 +72,23 @@ def test_env_precedence_overrides_db_and_marks_locked() -> None:
     assert not cfg.is_locked("retention_hours")
 
 
+def test_control_allowlist_normalizes_and_redacts_secrets_in_repr() -> None:
+    cfg = AppConfig.from_env(
+        environ={
+            "LINUXOPS_API_TOKEN": "super-secret-token",
+            "LINUXOPS_CONTROL_ALLOWLIST": "cron, netwatch.service, cron.service",
+            "LINUXOPS_WEBHOOK_URL": "https://discord.com/api/webhooks/123/secret",
+            "LINUXOPS_WEBHOOK_FORMAT": "discord",
+        }
+    )
+
+    assert cfg.control_allowlist == ("cron.service", "netwatch.service")
+    assert cfg.control_enabled is True
+    assert cfg.webhook_format == "discord"
+    assert "super-secret-token" not in repr(cfg)
+    assert "discord.com/api/webhooks" not in repr(cfg)
+
+
 @pytest.mark.parametrize(
     "bad_env",
     [
@@ -68,6 +96,10 @@ def test_env_precedence_overrides_db_and_marks_locked() -> None:
         {"LINUXOPS_COLLECTOR_MODE": "docker"},
         {"LINUXOPS_PORT": "99999"},
         {"LINUXOPS_WATCHED_SERVICES": "ssh,--inject"},
+        {"LINUXOPS_CONTROL_ALLOWLIST": "reboot.target"},
+        {"LINUXOPS_CONTROL_ALLOWLIST": "--system"},
+        {"LINUXOPS_WEBHOOK_URL": "ftp://invalid.example/hook"},
+        {"LINUXOPS_WEBHOOK_FORMAT": "slack"},
     ],
 )
 def test_invalid_config_raises_validation_error(bad_env: dict[str, str]) -> None:

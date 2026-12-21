@@ -8,6 +8,21 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 UNIT_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9@_.:-]{0,127}$")
 
+NON_SERVICE_UNIT_SUFFIXES: tuple[str, ...] = (
+    ".automount",
+    ".device",
+    ".mount",
+    ".path",
+    ".scope",
+    ".slice",
+    ".socket",
+    ".swap",
+    ".target",
+    ".timer",
+)
+
+ServiceAction = Literal["restart", "reload"]
+
 LogLevel = Literal[
     "emerg",
     "alert",
@@ -38,6 +53,17 @@ def validate_unit_name(value: str) -> str:
         msg = f"Invalid systemd unit name: {value!r}"
         raise ValueError(msg)
     return cleaned
+
+
+def canonical_service_unit(value: str) -> str:
+    """Validate and normalize a systemd service name to '<name>.service'."""
+    cleaned = validate_unit_name(value)
+    if cleaned.endswith(NON_SERVICE_UNIT_SUFFIXES):
+        msg = f"Only .service units are supported for control actions: {value!r}"
+        raise ValueError(msg)
+    if cleaned.endswith(".service"):
+        return cleaned
+    return f"{cleaned}.service"
 
 
 def normalize_unit_base(name: str) -> str:
@@ -117,6 +143,16 @@ class ServiceUnit(BaseModel):
     memory_bytes: int | None = Field(default=None, ge=0)
     active_since: datetime | None = None
     watched: bool = False
+
+
+class ServiceActionResult(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    unit: str
+    action: ServiceAction
+    success: bool
+    detail: str
+    executed_at: datetime
 
 
 class LogEntry(BaseModel):
