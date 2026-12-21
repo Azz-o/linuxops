@@ -1,0 +1,29 @@
+services:
+  linuxops:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: linuxops:1.0.0
+    container_name: linuxops
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      LINUXOPS_COLLECTOR_MODE: simulated
+      LINUXOPS_DB_PATH: /app/data/linuxops.db
+      LINUXOPS_HOST: 0.0.0.0
+      LINUXOPS_PORT: 8080
+      LINUXOPS_POLL_INTERVAL_SEC: 15
+      LINUXOPS_RETENTION_HOURS: 72
+      LINUXOPS_WATCHED_SERVICES: ssh,cron,systemd-journald
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - linuxops_data:/app/data
+
+volumes:
+  linuxops_data:
+

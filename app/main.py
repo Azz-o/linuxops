@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app import __version__
+from app.api.router import api_router
+from app.collectors.base import SystemCollector
+from app.runtime import LinuxOpsRuntime
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+STATIC_DIR = WEB_DIR / "static"
+INDEX_HTML = WEB_DIR / "templates" / "index.html"
+
+
+def create_app(
+    *,
+    environ: Mapping[str, str] | None = None,
+    collector: SystemCollector | None = None,
+    start_scheduler: bool = True,
+) -> FastAPI:
+    """Create and wire the FastAPI application and dark-mode dashboard."""
+    runtime = LinuxOpsRuntime(environ=environ, collector=collector)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if start_scheduler:
+            await runtime.scheduler.start()
+        try:
+            yield
+        finally:
+            if start_scheduler:
+                await runtime.scheduler.stop()
+
+    app = FastAPI(
+        title="LinuxOps",
+        version=__version__,
+        description="Linux-first read-only system observability and diagnostics API.",
+        lifespan=lifespan,
+    )
+    app.state.runtime = runtime
+    app.include_router(api_router)
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def serve_dashboard() -> FileResponse:
+        return FileResponse(INDEX_HTML)
+
+    return app
+

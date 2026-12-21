@@ -1,0 +1,88 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from app.cli.main import app as cli_app
+from app.collectors.simulated import SimulatedCollector
+from app.main import create_app
+
+runner = CliRunner()
+
+
+def _sim_env(tmp_path: Path) -> dict[str, str]:
+    return {
+        "LINUXOPS_COLLECTOR_MODE": "simulated",
+        "LINUXOPS_DB_PATH": str(tmp_path / "linuxops.db"),
+    }
+
+
+def test_cli_direct_status_services_logs_and_alerts_json(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    for key, val in _sim_env(tmp_path).items():
+        monkeypatch.setenv(key, val)  # type: ignore[attr-defined]
+
+    status_res = runner.invoke(cli_app, ["status", "--direct", "--json"])
+    assert status_res.exit_code == 0, status_res.output
+    status_data = json.loads(status_res.output)
+    assert status_data["inventory"]["hostname"] == "pi-noc-node01"
+    assert status_data["open_alerts"] == 0
+
+    svc_res = runner.invoke(cli_app, ["services", "--direct", "--watched", "--json"])
+    assert svc_res.exit_code == 0, svc_res.output
+    svc_data = json.loads(svc_res.output)
+    assert svc_data["state_filter"] == "watched"
+    assert len(svc_data["units"]) == 3
+
+    logs_res = runner.invoke(
+        cli_app, ["logs", "--direct", "--level", "err", "--since", "1h", "--json"]
+    )
+    assert logs_res.exit_code == 0, logs_res.output
+    logs_data = json.loads(logs_res.output)
+    assert logs_data["count"] == 2
+
+    alerts_res = runner.invoke(cli_app, ["alerts", "--direct", "--open", "--json"])
+    assert alerts_res.exit_code == 0, alerts_res.output
+    alerts_data = json.loads(alerts_res.output)
+    assert alerts_data["open_count"] == 0
+
+
+def test_cli_rejects_conflicting_flags_and_invalid_unit(
+    tmp_path: Path, monkeypatch: object
+) -> None:
+    for key, val in _sim_env(tmp_path).items():
+        monkeypatch.setenv(key, val)  # type: ignore[attr-defined]
+
+    conflict_svc = runner.invoke(cli_app, ["services", "--failed", "--watched"])
+    assert conflict_svc.exit_code == 2
+
+    conflict_alert = runner.invoke(cli_app, ["alerts", "--open", "--resolved"])
+    assert conflict_alert.exit_code == 2
+
+    bad_unit = runner.invoke(cli_app, ["logs", "--direct", "--unit", "--system"])
+    assert bad_unit.exit_code == 2
+
+
+def test_dashboard_and_static_assets_are_served(tmp_path: Path) -> None:
+    app = create_app(
+        environ=_sim_env(tmp_path),
+        collector=SimulatedCollector(scenario="healthy"),
+        start_scheduler=False,
+    )
+    with TestClient(app) as client:
+        index = client.get("/")
+        assert index.status_code == 200
+        assert "LinuxOps" in index.text
+
+        css = client.get("/static/styles.css")
+        assert css.status_code == 200
+        assert "--cobalt" in css.text
+
+        js = client.get("/static/app.js")
+        assert js.status_code == 200
+        assert "/api/v1/health" in js.text
+

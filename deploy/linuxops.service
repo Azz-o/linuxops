@@ -1,0 +1,48 @@
+[Unit]
+Description=LinuxOps read-only system observability and diagnostics daemon
+After=network-online.target systemd-journald.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=linuxops
+Group=linuxops
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/opt/linuxops
+StateDirectory=linuxops
+StateDirectoryMode=0750
+
+# Safe defaults; overridden by /etc/linuxops/linuxops.env when present
+Environment=LINUXOPS_COLLECTOR_MODE=linux
+Environment=LINUXOPS_DB_PATH=/var/lib/linuxops/linuxops.db
+Environment=LINUXOPS_HOST=127.0.0.1
+Environment=LINUXOPS_PORT=8080
+EnvironmentFile=-/etc/linuxops/linuxops.env
+
+ExecStart=/opt/linuxops/.venv/bin/uvicorn app.main:create_app --factory --host ${LINUXOPS_HOST} --port ${LINUXOPS_PORT}
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+# Least-privilege sandboxing (proc visibility kept open for Top Processes)
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictNamespaces=true
+ReadWritePaths=/var/lib/linuxops
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+
