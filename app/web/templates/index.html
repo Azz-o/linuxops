@@ -18,6 +18,7 @@
     <div class="topbar-actions">
       <span class="pill" id="mode-pill">MODE: --</span>
       <span class="pill" id="scheduler-pill">POLLS: --</span>
+      <span class="pill hidden" id="netwatch-pill">NETWATCH: --</span>
       <label class="toggle-inline">
         <input type="checkbox" id="auto-refresh" checked />
         <span>Auto 15s</span>
@@ -282,6 +283,54 @@
 
     <!-- SETTINGS -->
     <section id="tab-settings" class="panel-group">
+      <article class="card">
+        <div class="card-header">
+          <div>
+            <h2>Production Interop &amp; Diagnostics</h2>
+            <p class="muted">Prometheus scrape target, Pi-NOC NetWatch link, and bundle export</p>
+          </div>
+          <button class="btn" id="check-netwatch-btn" type="button">Check NetWatch Peer</button>
+        </div>
+        <div class="meta-grid">
+          <div class="meta-item">
+            <span class="kpi-label">Prometheus Exporter</span>
+            <strong id="meta-metrics">--</strong>
+            <a class="inline-link" id="metrics-link" href="/metrics" target="_blank" rel="noopener">Open /metrics</a>
+          </div>
+          <div class="meta-item">
+            <span class="kpi-label">Pi-NOC NetWatch Peer</span>
+            <strong id="meta-netwatch">--</strong>
+            <span class="muted" id="meta-netwatch-detail">Set LINUXOPS_NETWATCH_URL to link</span>
+          </div>
+          <div class="meta-item">
+            <span class="kpi-label">Host Summary Contract</span>
+            <strong>Ready</strong>
+            <a class="inline-link" href="/api/v1/host-summary" target="_blank" rel="noopener">/api/v1/host-summary</a>
+          </div>
+        </div>
+        <div class="diag-bar">
+          <select id="diag-window" aria-label="History window">
+            <option value="1h">History: 1h</option>
+            <option value="6h">History: 6h</option>
+            <option value="24h" selected>History: 24h</option>
+            <option value="72h">History: 72h</option>
+          </select>
+          <select id="diag-since" aria-label="Log window">
+            <option value="1h">Logs: 1h</option>
+            <option value="6h" selected>Logs: 6h</option>
+            <option value="24h">Logs: 24h</option>
+            <option value="7d">Logs: 7d</option>
+          </select>
+          <label class="toggle-inline">
+            <input type="checkbox" id="diag-sanitize" checked />
+            <span>Sanitize hostnames &amp; IPs</span>
+          </label>
+          <button class="btn btn-primary" id="diag-bundle-btn" type="button">
+            Download Diagnostic Bundle (.tar.gz)
+          </button>
+        </div>
+      </article>
+
       <article class="card">
         <div class="card-header">
           <div>

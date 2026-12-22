@@ -82,6 +82,31 @@ function barHtml(pct) {
   `;
 }
 
+function updateNetWatchIndicators(peer) {
+  const pill = document.getElementById("netwatch-pill");
+  const statusEl = document.getElementById("meta-netwatch");
+  const detailEl = document.getElementById("meta-netwatch-detail");
+
+  if (!peer || !peer.configured) {
+    pill.classList.add("hidden");
+    if (statusEl) statusEl.textContent = "Not Configured";
+    if (detailEl) detailEl.textContent = "Set LINUXOPS_NETWATCH_URL to link";
+    return;
+  }
+
+  pill.classList.remove("hidden");
+  if (peer.reachable) {
+    pill.textContent = `NETWATCH: ${(peer.peer_status || "OK").toUpperCase()}`;
+    pill.className = "pill ok";
+    if (statusEl) statusEl.textContent = `Connected (${peer.peer_status || "ok"})`;
+  } else {
+    pill.textContent = "NETWATCH: UNREACHABLE";
+    pill.className = "pill warn";
+    if (statusEl) statusEl.textContent = "Unreachable";
+  }
+  if (detailEl) detailEl.textContent = peer.detail || "";
+}
+
 function renderTrendChart(samples) {
   const container = document.getElementById("trend-chart");
   if (!samples || samples.length < 2) {
@@ -122,14 +147,17 @@ function renderTrendChart(samples) {
 }
 
 async function loadOverview() {
-  const [health, inv, snap, history, svcs, alerts] = await Promise.all([
+  const [health, inv, snap, history, svcs, alerts, peer] = await Promise.all([
     apiFetch("/api/v1/health"),
     apiFetch("/api/v1/system/inventory"),
     apiFetch("/api/v1/metrics/current?top_n=8"),
     apiFetch(`/api/v1/metrics/history?window=${encodeURIComponent(state.historyWindow)}`),
     apiFetch("/api/v1/services?state=all"),
     apiFetch("/api/v1/alerts?status=open"),
+    apiFetch("/api/v1/integrations/netwatch").catch(() => null),
   ]);
+
+  updateNetWatchIndicators(peer);
 
   const dot = document.getElementById("health-dot");
   dot.className = `brand-dot ${health.status === "ok" ? "ok" : "degraded"}`;
@@ -352,11 +380,21 @@ async function loadAudit() {
 }
 
 async function loadSettings() {
-  const data = await apiFetch("/api/v1/settings");
+  const [data, peer] = await Promise.all([
+    apiFetch("/api/v1/settings"),
+    apiFetch("/api/v1/integrations/netwatch").catch(() => null),
+  ]);
+
   state.lockedByEnv = data.locked_by_env || {};
   state.rules = data.alert_rules || [];
   state.controlEnabled = Boolean(data.control_enabled);
   state.controlAllowlist = new Set(data.control_allowlist || []);
+
+  document.getElementById("meta-metrics").textContent = data.metrics_enabled
+    ? "Enabled (/metrics)"
+    : "Disabled";
+  document.getElementById("metrics-link").classList.toggle("hidden", !data.metrics_enabled);
+  updateNetWatchIndicators(peer);
 
   document.getElementById("meta-control").textContent = data.control_enabled
     ? "Enabled (Token + Allowlist)"
@@ -432,6 +470,26 @@ function setupEvents() {
     const btn = e.target.closest(".svc-action");
     if (!btn) return;
     runServiceAction(btn.dataset.unit, btn.dataset.action);
+  });
+
+  document.getElementById("diag-bundle-btn").addEventListener("click", () => {
+    const params = new URLSearchParams({
+      sanitize: String(document.getElementById("diag-sanitize").checked),
+      window: document.getElementById("diag-window").value,
+      log_since: document.getElementById("diag-since").value,
+    });
+    window.location.assign(`/api/v1/diagnostics/bundle?${params.toString()}`);
+    showBanner("Generating diagnostic bundle download...", "ok");
+  });
+
+  document.getElementById("check-netwatch-btn").addEventListener("click", async () => {
+    try {
+      const peer = await apiFetch("/api/v1/integrations/netwatch");
+      updateNetWatchIndicators(peer);
+      showBanner(peer.detail, peer.reachable ? "ok" : "error");
+    } catch (err) {
+      showBanner(err.message, "error");
+    }
   });
 
   document.getElementById("test-webhook-btn").addEventListener("click", async () => {

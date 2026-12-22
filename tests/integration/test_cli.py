@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tarfile
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -73,6 +74,44 @@ def test_cli_direct_restart_reload_and_audit(tmp_path: Path, monkeypatch: object
     assert audit_data["count"] == 3
 
 
+def test_cli_direct_diag_bundle_and_metrics(tmp_path: Path, monkeypatch: object) -> None:
+    for key, val in _sim_env(tmp_path).items():
+        monkeypatch.setenv(key, val)  # type: ignore[attr-defined]
+
+    out_path = tmp_path / "support-bundle.tar.gz"
+    bundle_res = runner.invoke(
+        cli_app,
+        [
+            "diag-bundle",
+            "--direct",
+            "--sanitize",
+            "--output",
+            str(out_path),
+            "--json",
+        ],
+    )
+    assert bundle_res.exit_code == 0, bundle_res.output
+    summary = json.loads(bundle_res.output)
+    assert summary["sanitized"] is True
+    assert out_path.is_file()
+
+    with tarfile.open(out_path, mode="r:gz") as tar:
+        inv_member = next(m for m in tar.getmembers() if m.name.endswith("/inventory.json"))
+        extracted = tar.extractfile(inv_member)
+        assert extracted is not None
+        inv_data = json.loads(extracted.read().decode("utf-8"))
+        assert inv_data["hostname"] == "<REDACTED_HOST>"
+        assert inv_data["primary_ip"] == "<REDACTED_IP>"
+
+    metrics_res = runner.invoke(cli_app, ["metrics", "--direct"])
+    assert metrics_res.exit_code == 0, metrics_res.output
+    assert "linuxops_cpu_usage_percent" in metrics_res.output
+
+    monkeypatch.setenv("LINUXOPS_METRICS_ENABLED", "false")  # type: ignore[attr-defined]
+    disabled_res = runner.invoke(cli_app, ["metrics", "--direct"])
+    assert disabled_res.exit_code == 1
+
+
 def test_cli_rejects_conflicting_flags_and_invalid_unit(
     tmp_path: Path, monkeypatch: object
 ) -> None:
@@ -100,6 +139,7 @@ def test_dashboard_and_static_assets_are_served(tmp_path: Path) -> None:
         assert index.status_code == 200
         assert "LinuxOps" in index.text
         assert 'data-tab="audit"' in index.text
+        assert 'id="diag-bundle-btn"' in index.text
 
         css = client.get("/static/styles.css")
         assert css.status_code == 200
@@ -108,4 +148,6 @@ def test_dashboard_and_static_assets_are_served(tmp_path: Path) -> None:
         js = client.get("/static/app.js")
         assert js.status_code == 200
         assert "/api/v1/audit" in js.text
+        assert "/api/v1/diagnostics/bundle" in js.text
+        assert "/api/v1/integrations/netwatch" in js.text
 

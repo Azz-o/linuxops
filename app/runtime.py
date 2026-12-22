@@ -3,6 +3,8 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
+import httpx
+
 from app.alerts.engine import AlertEngine
 from app.alerts.webhooks import WebhookNotifier
 from app.collectors import create_collector
@@ -12,8 +14,11 @@ from app.database.repository import LinuxOpsRepository
 from app.scheduler import TelemetryScheduler
 from app.services.alerts import AlertService
 from app.services.control import ControlService
+from app.services.diagnostics import DiagnosticsService
 from app.services.inspector import ServiceInspector
+from app.services.interop import PiNocInteropService
 from app.services.logs import LogAnalyzerService
+from app.services.prometheus import PrometheusService
 from app.services.telemetry import TelemetryService
 
 
@@ -25,6 +30,7 @@ class LinuxOpsRuntime:
         environ: Mapping[str, str] | None = None,
         collector: SystemCollector | None = None,
         notifier: WebhookNotifier | None = None,
+        netwatch_transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._environ: dict[str, str] = dict(os.environ if environ is None else environ)
         bootstrap_cfg = AppConfig.from_env(environ=self._environ)
@@ -59,6 +65,30 @@ class LinuxOpsRuntime:
             alert_engine=self.alert_engine,
             get_config=self.get_config,
             notifier=self.notifier,
+        )
+        self.prometheus = PrometheusService(
+            telemetry=self.telemetry,
+            inspector=self.inspector,
+            alerts=self.alerts,
+            scheduler=self.scheduler,
+            get_config=self.get_config,
+        )
+        self.diagnostics = DiagnosticsService(
+            telemetry=self.telemetry,
+            inspector=self.inspector,
+            logs=self.logs,
+            alerts=self.alerts,
+            control=self.control,
+            scheduler=self.scheduler,
+            get_config=self.get_config,
+        )
+        self.interop = PiNocInteropService(
+            telemetry=self.telemetry,
+            inspector=self.inspector,
+            alerts=self.alerts,
+            scheduler=self.scheduler,
+            get_config=self.get_config,
+            transport=netwatch_transport,
         )
 
     def get_config(self) -> AppConfig:

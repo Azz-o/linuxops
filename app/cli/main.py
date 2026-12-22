@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from pathlib import Path
 from typing import Annotated, Any
 
 import httpx
@@ -21,6 +23,7 @@ from app.services.control import (
     ServiceActionFailedError,
     UnitNotAllowedError,
 )
+from app.services.telemetry import HistoryWindow
 
 app = typer.Typer(
     name="linuxops",
@@ -30,6 +33,7 @@ app = typer.Typer(
 console = Console()
 
 DEFAULT_API_URL = "http://127.0.0.1:8080"
+CONTENT_DISPOSITION_FILENAME = re.compile(r'filename="([^"]+)"')
 
 
 def _emit_json(payload: Any) -> None:
@@ -56,7 +60,7 @@ def _format_uptime(seconds: int) -> str:
     return f"{minutes}m"
 
 
-def _handle_api_response(resp: httpx.Response) -> dict[str, Any]:
+def _raise_if_api_error(resp: httpx.Response) -> None:
     if resp.status_code >= 400:
         detail = resp.text
         try:
@@ -65,13 +69,22 @@ def _handle_api_response(resp: httpx.Response) -> dict[str, Any]:
             pass
         console.print(f"[red]API error ({resp.status_code}):[/red] {detail}")
         raise typer.Exit(code=1)
+
+
+def _handle_api_response(resp: httpx.Response) -> dict[str, Any]:
+    _raise_if_api_error(resp)
     return dict(resp.json())
 
 
-def _api_get(api_url: str, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def _api_get_raw(
+    api_url: str,
+    path: str,
+    params: dict[str, Any] | None = None,
+    timeout: float = 5.0,
+) -> httpx.Response:
     clean_params = {k: v for k, v in (params or {}).items() if v is not None}
     try:
-        with httpx.Client(base_url=api_url.rstrip("/"), timeout=5.0) as client:
+        with httpx.Client(base_url=api_url.rstrip("/"), timeout=timeout) as client:
             resp = client.get(path, params=clean_params)
     except httpx.HTTPError as exc:
         console.print(
@@ -79,7 +92,13 @@ def _api_get(api_url: str, path: str, params: dict[str, Any] | None = None) -> d
             "Start the daemon or re-run with [bold]--direct[/bold]."
         )
         raise typer.Exit(code=1) from exc
-    return _handle_api_response(resp)
+    _raise_if_api_error(resp)
+    return resp
+
+
+def _api_get(api_url: str, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    resp = _api_get_raw(api_url, path, params=params, timeout=5.0)
+    return dict(resp.json())
 
 
 def _api_post(api_url: str, path: str, token: str | None = None) -> dict[str, Any]:
@@ -563,4 +582,115 @@ def audit(
             str(ev["detail"]),
         )
     console.print(table)
+
+
+@app.command(name="diag-bundle")
+def diag_bundle(
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Destination .tar.gz path (defaults to cwd)."),
+    ] = None,
+    sanitize: Annotated[
+        bool,
+        typer.Option("--sanitize", help="Mask hostnames and IPv4 addresses in the archive."),
+    ] = False,
+    window: Annotated[
+        HistoryWindow,
+        typer.Option("--window", help="Metric history window (1h, 6h, 24h, 72h)."),
+    ] = "24h",
+    log_since: Annotated[
+        str,
+        typer.Option("--log-since", help="Journal lookback window (e.g., 1h, 6h, 24h)."),
+    ] = "6h",
+    log_limit: Annotated[
+        int,
+        typer.Option("--log-limit", min=1, max=500, help="Maximum log entries included."),
+    ] = 200,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Emit JSON summary after export.")
+    ] = False,
+    direct: Annotated[
+        bool, typer.Option("--direct", help="Build bundle locally without calling the API.")
+    ] = False,
+    api_url: Annotated[
+        str,
+        typer.Option("--api-url", envvar="LINUXOPS_API_URL", help="LinuxOps API base URL."),
+    ] = DEFAULT_API_URL,
+) -> None:
+    """Export a secret-free .tar.gz troubleshooting bundle."""
+    if direct:
+        try:
+            bundle = _direct_runtime().diagnostics.build_bundle(
+                sanitize=sanitize,
+                history_window=window,
+                log_since=log_since,
+                log_limit=log_limit,
+            )
+        except ValueError as exc:
+            console.print(f"[red]Invalid bundle parameters:[/red] {exc}")
+            raise typer.Exit(code=2) from exc
+        filename = bundle.filename
+        content = bundle.content
+    else:
+        resp = _api_get_raw(
+            api_url,
+            "/api/v1/diagnostics/bundle",
+            params={
+                "sanitize": str(sanitize).lower(),
+                "window": window,
+                "log_since": log_since,
+                "log_limit": log_limit,
+            },
+            timeout=15.0,
+        )
+        cd = resp.headers.get("content-disposition", "")
+        match = CONTENT_DISPOSITION_FILENAME.search(cd)
+        filename = Path(match.group(1)).name if match else "linuxops-diag-bundle.tar.gz"
+        content = resp.content
+
+    dest = output if output is not None else Path.cwd() / filename
+    if dest.is_dir():
+        dest = dest / filename
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(content)
+
+    summary = {
+        "filename": dest.name,
+        "path": str(dest.resolve()),
+        "bytes": len(content),
+        "sanitized": sanitize,
+        "window": window,
+        "log_since": log_since,
+    }
+    if as_json:
+        _emit_json(summary)
+        return
+
+    console.print(
+        f"[bold green]Exported[/bold green] {dest} "
+        f"({_format_bytes(len(content))}, sanitized={sanitize})"
+    )
+
+
+@app.command()
+def metrics(
+    direct: Annotated[
+        bool, typer.Option("--direct", help="Render metrics directly without calling the API.")
+    ] = False,
+    api_url: Annotated[
+        str,
+        typer.Option("--api-url", envvar="LINUXOPS_API_URL", help="LinuxOps API base URL."),
+    ] = DEFAULT_API_URL,
+) -> None:
+    """Print Prometheus /metrics text exposition to stdout."""
+    if direct:
+        rt = _direct_runtime()
+        if not rt.get_config().metrics_enabled:
+            console.print("[red]Prometheus metrics exporter is disabled by configuration.[/red]")
+            raise typer.Exit(code=1)
+        body = rt.prometheus.render_metrics()
+    else:
+        body = _api_get_raw(api_url, "/metrics", timeout=5.0).text
+
+    typer.echo(body, nl=False)
 

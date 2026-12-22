@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "linuxops"
-version = "1.1.0"
-description = "Linux-first system observability, diagnostics, and safe operations toolkit"
+version = "1.2.0"
+description = "Linux-first system observability, diagnostics, safe operations, and interop toolkit"
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0,<1.0.0",

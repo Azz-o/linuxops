@@ -21,6 +21,9 @@ def test_defaults_when_no_env_or_db_overrides() -> None:
     assert cfg.control_enabled is False
     assert cfg.webhook_url is None
     assert cfg.webhook_format == "generic"
+    assert cfg.metrics_enabled is True
+    assert cfg.netwatch_url is None
+    assert cfg.netwatch_timeout_sec == 3.0
     assert cfg.env_locked_fields == frozenset()
 
 
@@ -35,6 +38,8 @@ def test_db_overrides_apply_without_locking_and_cannot_inject_security_fields() 
             "api_token": "injected-secret",
             "control_allowlist": "ssh.service",
             "webhook_url": "https://evil.example/hook",
+            "metrics_enabled": False,
+            "netwatch_url": "http://192.168.1.99:8000",
         },
     )
 
@@ -45,6 +50,8 @@ def test_db_overrides_apply_without_locking_and_cannot_inject_security_fields() 
     assert cfg.api_token is None
     assert cfg.control_allowlist == ()
     assert cfg.webhook_url is None
+    assert cfg.metrics_enabled is True
+    assert cfg.netwatch_url is None
     assert not cfg.is_locked("poll_interval_sec")
     assert not cfg.is_locked("watched_services")
 
@@ -79,14 +86,21 @@ def test_control_allowlist_normalizes_and_redacts_secrets_in_repr() -> None:
             "LINUXOPS_CONTROL_ALLOWLIST": "cron, netwatch.service, cron.service",
             "LINUXOPS_WEBHOOK_URL": "https://discord.com/api/webhooks/123/secret",
             "LINUXOPS_WEBHOOK_FORMAT": "discord",
+            "LINUXOPS_METRICS_ENABLED": "false",
+            "LINUXOPS_NETWATCH_URL": "http://127.0.0.1:8000/",
+            "LINUXOPS_NETWATCH_TIMEOUT_SEC": "4.5",
         }
     )
 
     assert cfg.control_allowlist == ("cron.service", "netwatch.service")
     assert cfg.control_enabled is True
     assert cfg.webhook_format == "discord"
+    assert cfg.metrics_enabled is False
+    assert cfg.netwatch_url == "http://127.0.0.1:8000"
+    assert cfg.netwatch_timeout_sec == 4.5
     assert "super-secret-token" not in repr(cfg)
     assert "discord.com/api/webhooks" not in repr(cfg)
+    assert "127.0.0.1:8000" not in repr(cfg)
 
 
 @pytest.mark.parametrize(
@@ -100,6 +114,8 @@ def test_control_allowlist_normalizes_and_redacts_secrets_in_repr() -> None:
         {"LINUXOPS_CONTROL_ALLOWLIST": "--system"},
         {"LINUXOPS_WEBHOOK_URL": "ftp://invalid.example/hook"},
         {"LINUXOPS_WEBHOOK_FORMAT": "slack"},
+        {"LINUXOPS_NETWATCH_URL": "ws://invalid.example:8000"},
+        {"LINUXOPS_NETWATCH_TIMEOUT_SEC": "0.2"},
     ],
 )
 def test_invalid_config_raises_validation_error(bad_env: dict[str, str]) -> None:

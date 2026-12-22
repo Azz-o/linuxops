@@ -28,6 +28,9 @@ ENV_VAR_MAP: dict[str, str] = {
     "webhook_format": "LINUXOPS_WEBHOOK_FORMAT",
     "webhook_timeout_sec": "LINUXOPS_WEBHOOK_TIMEOUT_SEC",
     "telegram_chat_id": "LINUXOPS_TELEGRAM_CHAT_ID",
+    "metrics_enabled": "LINUXOPS_METRICS_ENABLED",
+    "netwatch_url": "LINUXOPS_NETWATCH_URL",
+    "netwatch_timeout_sec": "LINUXOPS_NETWATCH_TIMEOUT_SEC",
 }
 
 RUNTIME_DB_FIELDS: frozenset[str] = frozenset(
@@ -69,13 +72,16 @@ class AppConfig(BaseModel):
     retention_hours: int = Field(default=72, ge=1, le=720)
     watched_services: tuple[str, ...] = DEFAULT_WATCHED_SERVICES
 
-    # Env-only security & notification controls (never mutable via SQLite/API)
+    # Env-only security, notification, and interop settings (never mutable via SQLite/API)
     api_token: str | None = Field(default=None, repr=False)
     control_allowlist: tuple[str, ...] = ()
     webhook_url: str | None = Field(default=None, repr=False)
     webhook_format: WebhookFormat = "generic"
     webhook_timeout_sec: float = Field(default=5.0, ge=1.0, le=30.0)
     telegram_chat_id: str | None = None
+    metrics_enabled: bool = True
+    netwatch_url: str | None = Field(default=None, repr=False)
+    netwatch_timeout_sec: float = Field(default=3.0, ge=1.0, le=15.0)
 
     env_locked_fields: frozenset[str] = Field(default_factory=frozenset)
 
@@ -93,16 +99,16 @@ class AppConfig(BaseModel):
     ) -> tuple[str, ...]:
         return _parse_control_allowlist(value)
 
-    @field_validator("webhook_url")
+    @field_validator("webhook_url", "netwatch_url")
     @classmethod
-    def _validate_webhook_url(cls, value: str | None) -> str | None:
+    def _validate_http_url(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        cleaned = value.strip()
+        cleaned = value.strip().rstrip("/")
         if not cleaned:
             return None
         if not cleaned.startswith(("http://", "https://")):
-            msg = "LINUXOPS_WEBHOOK_URL must start with http:// or https://"
+            msg = "Configured URL must start with http:// or https://"
             raise ValueError(msg)
         return cleaned
 

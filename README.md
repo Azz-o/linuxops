@@ -1,6 +1,6 @@
-# LinuxOps — Linux System Operations Toolkit (v1.1.0)
+# LinuxOps — Linux System Operations Toolkit (v1.2.0)
 
-**Linux-first system observability, diagnostics, and safe allowlisted operations toolkit.**  
+**Linux-first system observability, diagnostics, safe allowlisted operations, and Pi-NOC interop toolkit.**  
 Built as the host-layer companion to **NetWatch** (network-layer monitoring). Deploys natively as a hardened, non-root `systemd` service while keeping Docker strictly for reproducible CI and isolated testing.
 
 ---
@@ -14,17 +14,20 @@ Built as the host-layer companion to **NetWatch** (network-layer monitoring). De
 - **Immutable Operations Audit Log (`v1.1.0`):** Append-only `audit_events` SQLite table recording every `success`, `denied`, and `failed` control and auth attempt (`GET /api/v1/audit`, `linuxops audit`, and dashboard Audit tab).
 - **Journald Log Analyzer:** Queries `journalctl --output=json` (`shell=False`, bounded timeout, strict unit-name regex) by unit, syslog level, time window, and keyword.
 - **Sustained Alert Engine & Transition Webhooks (`v1.1.0`):** Evaluates CPU, RAM, disk, inode, read-only mount, zombie, and failed-watched-unit rules with sustained-poll hysteresis, `OPEN`/`RESOLVED` persistence in SQLite, and transition-only outbound webhooks (**Generic JSON**, **Discord**, **Telegram**).
+- **Prometheus Exporter (`v1.2.0`):** Zero-dependency OpenMetrics/Prometheus text exposition at `GET /metrics` and `linuxops metrics` covering CPU, load, RAM/swap, per-mount disk/inode/read-only flags, service states, open alerts, and scheduler counters.
+- **Diagnostic Bundles (`v1.2.0`):** One-click `.tar.gz` troubleshooting archives via `GET /api/v1/diagnostics/bundle`, `linuxops diag-bundle`, and the dashboard—always excluding secrets and supporting `--sanitize` / `?sanitize=true` to redact hostnames and IPv4 addresses.
+- **Pi-NOC / NetWatch Interop (`v1.2.0`):** Compact `GET /api/v1/host-summary` host-health contract for NetWatch plus optional peer connectivity monitoring via env-only `LINUXOPS_NETWATCH_URL` (`GET /api/v1/integrations/netwatch`).
 - **Interfaces:** FastAPI `/api/v1/*` backend, zero-CDN minimalist dark Web UI, and Typer + Rich CLI (`--json` and `--direct` fallback).
 
 ---
 
-## Roadmap
+## Releases
 
 | Version | Focus | Status |
 | --- | --- | --- |
 | **v1.0.0** | Read-only observability daemon, `/api/v1/*`, dark Web UI, 4-command CLI, hardened `systemd` unit | Released |
 | **v1.1.0** | Fail-closed allowlisted service controls (Polkit), immutable audit log, transition-only webhooks | Released |
-| **v1.2.0** | Diagnostic export bundle (`diag-bundle`), Prometheus `/metrics`, NetWatch host-health link | Planned |
+| **v1.2.0** | Diagnostic export bundle (`diag-bundle`), Prometheus `/metrics`, Pi-NOC / NetWatch host-health link | Released |
 
 ---
 
@@ -43,7 +46,7 @@ pytest -v
 uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8080
 ```
 
-To test v1.1.0 allowlisted controls locally with deterministic simulated fixtures:
+To test allowlisted controls and simulated fixtures locally:
 
 ```bash
 LINUXOPS_COLLECTOR_MODE=simulated \
@@ -78,15 +81,25 @@ linuxops restart cron --token "$LINUXOPS_API_TOKEN"
 linuxops reload netwatch --token "$LINUXOPS_API_TOKEN" --json
 linuxops audit --outcome denied
 linuxops audit --direct --limit 20
+
+# Diagnostics & Prometheus Interop (v1.2.0)
+linuxops diag-bundle --sanitize --window 24h --log-since 6h
+linuxops diag-bundle --direct --sanitize -o ./support.tar.gz --json
+linuxops metrics
+linuxops metrics --direct
 ```
 
 ---
 
-## REST API (`/api/v1/`)
+## REST API & Interop Endpoints
 
 | Method | Endpoint | Auth | Description |
 | --- | --- | --- | --- |
+| `GET` | `/metrics` | Read | Prometheus text exposition (`404` when `LINUXOPS_METRICS_ENABLED=false`) |
 | `GET` | `/api/v1/health` | Read | Version, collector mode, SQLite status, scheduler & webhook status |
+| `GET` | `/api/v1/host-summary` | Read | Compact Pi-NOC / NetWatch host-health summary (`ok`/`degraded`/`critical`) |
+| `GET` | `/api/v1/integrations/netwatch` | Read | Optional NetWatch peer health check (`/api/health` → `/health` fallback) |
+| `GET` | `/api/v1/diagnostics/bundle` | Read | Secret-free `.tar.gz` troubleshooting bundle (`?sanitize=true&window=24h&log_since=6h`) |
 | `GET` | `/api/v1/system/inventory` | Read | Host OS, kernel, CPU, RAM, uptime, and primary IP |
 | `GET` | `/api/v1/metrics/current` | Read | Live snapshot (`?top_n=5`), mounts, inodes, read-only flags, top processes |
 | `GET` | `/api/v1/metrics/history` | Read | Rolling SQLite time-series (`?window=1h\|6h\|24h\|72h&mountpoint=/`) |
@@ -96,14 +109,27 @@ linuxops audit --direct --limit 20
 | `GET` | `/api/v1/alerts` | Read | Alert history (`?status=open\|resolved\|all&limit=100`) |
 | `POST` | `/api/v1/webhooks/test` | Bearer / `X-API-Key` | Dispatch a synthetic test payload to the configured webhook |
 | `GET` | `/api/v1/audit` | Read | Immutable operations audit log (`?outcome=success\|denied\|failed&limit=100`) |
-| `GET` | `/api/v1/settings` | Read | Effective runtime config, `locked_by_env` flags, alert rules, non-secret control/webhook status |
+| `GET` | `/api/v1/settings` | Read | Effective runtime config, `locked_by_env` flags, alert rules, non-secret feature status |
 | `PATCH` | `/api/v1/settings` | Runtime | Update unlocked runtime settings or alert rules (`409` if env-locked) |
+
+---
+
+## Prometheus Scrape Example
+
+```yaml
+scrape_configs:
+  - job_name: "linuxops"
+    scrape_interval: 15s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["127.0.0.1:8080"]
+```
 
 ---
 
 ## Configuration & Precedence
 
-Settings resolve in strict order: **Environment Variables (`LINUXOPS_*`) > SQLite Runtime Settings > Hardcoded Defaults**. Security and notification keys are **env-only** and cannot be injected or read back in full via SQLite or the API.
+Settings resolve in strict order: **Environment Variables (`LINUXOPS_*`) > SQLite Runtime Settings > Hardcoded Defaults**. Security, notification, and interop keys are **env-only** and cannot be injected or read back in full via SQLite or the API.
 
 | Variable | Default | DB-Editable | Purpose |
 | --- | --- | --- | --- |
@@ -120,6 +146,9 @@ Settings resolve in strict order: **Environment Variables (`LINUXOPS_*`) > SQLit
 | `LINUXOPS_WEBHOOK_FORMAT` | `generic` | No | Payload format: `generic`, `discord`, or `telegram` |
 | `LINUXOPS_WEBHOOK_TIMEOUT_SEC` | `5.0` | No | Outbound HTTP timeout (`1.0–30.0`) |
 | `LINUXOPS_TELEGRAM_CHAT_ID` | *(unset)* | No | Target chat ID when `LINUXOPS_WEBHOOK_FORMAT=telegram` |
+| `LINUXOPS_METRICS_ENABLED` | `true` | No | Enable or disable Prometheus `GET /metrics` exposition |
+| `LINUXOPS_NETWATCH_URL` | *(unset)* | No | Optional peer NetWatch base URL for Pi-NOC health linking |
+| `LINUXOPS_NETWATCH_TIMEOUT_SEC` | `3.0` | No | Outbound HTTP timeout for NetWatch peer checks (`1.0–15.0`) |
 
 ---
 
@@ -138,7 +167,7 @@ sudo /opt/linuxops/.venv/bin/pip install /opt/linuxops
 sudo chown -R root:linuxops /opt/linuxops
 sudo chmod -R o-w /opt/linuxops
 
-# 3. Install environment config (edit to add LINUXOPS_API_TOKEN / allowlist / webhook if desired)
+# 3. Install environment config (edit to add token, allowlist, webhook, or NetWatch URL)
 sudo cp deploy/linuxops.env.example /etc/linuxops/linuxops.env
 sudo chown root:linuxops /etc/linuxops/linuxops.env
 sudo chmod 640 /etc/linuxops/linuxops.env
@@ -155,9 +184,10 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now linuxops.service
 sudo systemctl status linuxops.service
 
-# 6. Audit sandboxing posture and live API health
+# 6. Audit sandboxing posture and live endpoints
 systemd-analyze security linuxops.service
 curl -s [http://127.0.0.1:8080/api/v1/health](http://127.0.0.1:8080/api/v1/health) | python3 -m json.tool
+curl -s [http://127.0.0.1:8080/api/v1/host-summary](http://127.0.0.1:8080/api/v1/host-summary) | python3 -m json.tool
 ```
 
 ### Why Polkit Instead of `sudo`?
@@ -171,6 +201,7 @@ curl -s [http://127.0.0.1:8080/api/v1/health](http://127.0.0.1:8080/api/v1/healt
 ```bash
 docker compose up --build -d
 curl -s [http://127.0.0.1:8080/api/v1/health](http://127.0.0.1:8080/api/v1/health) | python3 -m json.tool
+curl -s [http://127.0.0.1:8080/metrics](http://127.0.0.1:8080/metrics) | head -n 15
 docker compose down
 ```
 

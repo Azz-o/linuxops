@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: linuxops:1.1.0
+    image: linuxops:1.2.0
     container_name: linuxops
     restart: unless-stopped
     read_only: true
@@ -19,6 +19,7 @@ services:
       LINUXOPS_POLL_INTERVAL_SEC: 15
       LINUXOPS_RETENTION_HOURS: 72
       LINUXOPS_WATCHED_SERVICES: ssh,cron,systemd-journald
+      LINUXOPS_METRICS_ENABLED: "true"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

@@ -61,6 +61,8 @@ class SettingsView(BaseModel):
     control_allowlist: list[str]
     webhook_configured: bool
     webhook_format: str
+    metrics_enabled: bool
+    netwatch_configured: bool
 
 
 class AlertService:
@@ -103,6 +105,8 @@ class AlertService:
             control_allowlist=list(cfg.control_allowlist),
             webhook_configured=bool(cfg.webhook_url),
             webhook_format=cfg.webhook_format,
+            metrics_enabled=cfg.metrics_enabled,
+            netwatch_configured=bool(cfg.netwatch_url),
         )
 
     def update_settings(self, patch: SettingsPatch) -> SettingsView:
